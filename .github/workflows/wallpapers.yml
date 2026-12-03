@@ -2,8 +2,8 @@ name: ErosLab Wallpapers Bot
 
 on:
   schedule:
-    # Запуск в 00 минут каждого часа (например: 13:00, 14:00, 15:00)
-    - cron: '0 * * * *'
+    # Запуск в 37 минут каждого часа
+    - cron: '37 * * * *'
   workflow_dispatch:
 
 concurrency:
