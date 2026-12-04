@@ -716,6 +716,8 @@ def _call_ai_vision(
                         {"role": "user", "content": user_content},
                     ],
                 }
+                if model_name == "nvidia/nemotron-3.5-super-vl:free":
+                    payload["reasoning"] = {"enabled": False}
 
                 resp = _post_ai_request("Vision", "openrouter", url, headers, payload, attempt, attempts)
 
