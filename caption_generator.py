@@ -410,14 +410,13 @@ def _assemble_caption(style, content_type, title_line, tech_block, body_text, st
 
     if body_text:
         sections.append(body_text)
-    
+
     if hashtags:
         tags_block = _build_style_block(hashtags, content_type=content_type)
         sections.append(tags_block or _escape_html(hashtags))
 
-    sections.append(footer)
-
-    return "\n\n".join(s for s in sections if s)
+    body = "\n".join(sections)
+    return "\n\n".join(section for section in (body, footer) if section)
 
 
 def _format_file_size(size_bytes):
