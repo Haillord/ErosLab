@@ -54,6 +54,7 @@ CIVITAI_API_KEY     = os.environ.get("CIVITAI_API_KEY", "")
 
 WATERMARK_TEXT   = "📣 @eroslabai"
 SUPPORT_LINK = '<a href="https://boosty.to/eroslabai/donate">❤️ Donate</a>'
+SOURCE_HASHTAGS = {"civitai": "CivitAI", "rule34": "Rule34", "rule34gen": "Rule34Gen"}
 WATERMARK_IMAGE_TEXT = os.environ.get("WATERMARK_IMAGE_TEXT", "@eroslaab")
 WATERMARK_IMAGE_OPACITY = float(os.environ.get("WATERMARK_IMAGE_OPACITY", "0.3"))
 MIN_LIKES        = 10
@@ -679,6 +680,15 @@ def extract_tags(item):
     return _shared_extract_tags_from_item(item, HASHTAG_STOP_WORDS, logger=logger, debug_logs=True)
 
 
+def _get_civitai_caption_tags(item):
+    raw_tags = item.get("caption_tags")
+    tags = extract_tags({"tags": raw_tags}) if isinstance(raw_tags, list) else []
+    if tags:
+        return tags
+
+    return extract_tags({"meta": {"prompt": item.get("prompt")}}) or ["ai_generated"]
+
+
 # ==================== ИСТОЧНИКИ / ВЕСА ====================
 
 VIDEO_EXTENSIONS = (".mp4", ".webm")
@@ -949,7 +959,11 @@ def _build_pack_caption_meta(image_pack: list[dict]) -> dict:
 
     normalized_lists = []
     for item in items:
-        tags = clean_tags(item.get("tags", []) or [])
+        tags = (
+            _get_civitai_caption_tags(item)
+            if item.get("source") == "civitai"
+            else clean_tags(item.get("tags", []) or [])
+        )
         normalized_lists.append(tags)
 
     common_tags = set(normalized_lists[0]) if normalized_lists else set()
@@ -957,9 +971,9 @@ def _build_pack_caption_meta(image_pack: list[dict]) -> dict:
         common_tags &= set(tag_list)
 
     tag_scores = {}
-    for item in items:
+    for item, tags in zip(items, normalized_lists):
         likes = max(0, int(item.get("likes", 0) or 0))
-        for tag in clean_tags(item.get("tags", []) or []):
+        for tag in tags:
             tag_scores[tag] = tag_scores.get(tag, 0) + (likes + 1)
 
     shared_sorted = sorted(common_tags, key=lambda t: tag_scores.get(t, 0), reverse=True)
@@ -1315,7 +1329,9 @@ async def main():
     content_type = detect_content_type_by_tags(item)
     post_date = item.get("createdAt")
 
-    caption_tags = item["tags"]
+    caption_tags = (
+        _get_civitai_caption_tags(item) if item.get("source") == "civitai" else item["tags"]
+    )
     caption_rating = item["rating"]
     caption_likes = item["likes"]
     caption_date = post_date
@@ -1348,6 +1364,7 @@ async def main():
         file_size=caption_file_size,
         date=caption_date,
         prompt_hint=item.get("prompt"),
+        source_hashtag=SOURCE_HASHTAGS.get(item.get("source")),
     )
 
     if random.randrange(5) == 0:

@@ -417,7 +417,7 @@ def _assemble_caption(style, content_type, title_line, tech_block, body_text, st
     
     if hashtags:
         tags_block = _build_style_block(hashtags, content_type=content_type)
-        sections.append(tags_block)
+        sections.append(tags_block or _escape_html(hashtags))
 
     sections.append(footer)
 
@@ -840,7 +840,7 @@ def generate_caption(tags, rating, likes, image_data=None, image_url=None,
                      secondary_image_data=None, secondary_image_url=None,
                      watermark="📣 @eroslabai", suggestion="💬 Предложка: @Haillord",
                      content_type="ai", width=None, height=None,
-                     file_size=None, date=None, prompt_hint=None):
+                     file_size=None, date=None, prompt_hint=None, source_hashtag=None):
     """Builds caption with hashtags, AI body and optional prompt block."""
 
     safe_watermark = _escape_html(watermark)
@@ -861,7 +861,13 @@ def generate_caption(tags, rating, likes, image_data=None, image_url=None,
         secondary_image_url=secondary_image_url,
     )
 
-    selected_hashtags = _select_hashtags_with_diversity(safe_tags, MAX_HASHTAGS)
+    selected_hashtags = []
+    if source_hashtag:
+        selected_hashtags.append(source_hashtag)
+        safe_tags = [tag for tag in safe_tags if tag != source_hashtag.lower()]
+    selected_hashtags.extend(
+        _select_hashtags_with_diversity(safe_tags, MAX_HASHTAGS - len(selected_hashtags))
+    )
     hashtags = " ".join(f"#{t}" for t in selected_hashtags) if selected_hashtags else ""
 
     caption = _assemble_caption(

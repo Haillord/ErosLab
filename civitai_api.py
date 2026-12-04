@@ -225,8 +225,6 @@ def _process_civitai_items(items: list[dict]) -> list[dict]:
             if not is_allowed_nsfw:
                 continue
 
-            # Теги и блэклист обрабатываются в eroslab_bot.py,
-            # здесь мы просто собираем сырые данные.
             likes = _extract_civitai_likes(item)
             if likes_filter_enabled and likes < min_likes:
                 continue
@@ -235,6 +233,7 @@ def _process_civitai_items(items: list[dict]) -> list[dict]:
                 "id":        f"civitai_{item['id']}",
                 "url":       item.get("url", ""),
                 "tags":      [],
+                "caption_tags": item.get("tags"),
                 "likes":     likes,
                 "rating":    nsfw_level,
                 "post_id":   item.get("postId"),
