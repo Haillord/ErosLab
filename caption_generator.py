@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import random
+import re
 import time
 import json
 import base64
@@ -480,20 +481,89 @@ def _available_ai_provider():
     return None
 
 
-def _completion_text(data):
+def _post_ai_request(stage, provider, url, headers, payload, attempt, attempts):
+    model = payload["model"]
+    logger.info("%s request: provider=%s model=%s attempt=%s/%s timeout=%ss",
+                stage, provider, model, attempt, attempts, AI_TIMEOUT_SEC)
+    started = time.monotonic()
+    response = requests.post(url, headers=headers, json=payload, timeout=AI_TIMEOUT_SEC)
+    details = []
+    if not response.ok:
+        try:
+            error = response.json().get("error") or {}
+            metadata = error.get("metadata") or {}
+            upstream = metadata.get("provider_name", "")
+            if isinstance(upstream, str) and re.fullmatch(r"[A-Za-z0-9 ._-]{1,48}", upstream):
+                details.append(f"upstream={upstream}")
+            if metadata.get("reasons"):
+                details.append("input flagged by provider moderation")
+            if metadata.get("limit_source") in ("openrouter_guardrail_budget", "openrouter_workspace_budget",
+                                                "openrouter_key_limit"):
+                details.append(f"budget={metadata['limit_source']}")
+        except (ValueError, AttributeError):
+            pass
+    if response.status_code == 429:
+        for header in ("Retry-After", "X-RateLimit-Remaining-Requests", "X-RateLimit-Remaining-Tokens",
+                       "X-RateLimit-Remaining", "X-RateLimit-Reset-Requests", "X-RateLimit-Reset"):
+            value = response.headers.get(header, "")
+            if re.fullmatch(r"[0-9dhms.]{1,24}", value, re.ASCII):
+                details.append(f"{header}={value}")
+        if not details:
+            details.append("no rate-limit details returned")
+
+    logger.log(logging.INFO if response.ok else logging.WARNING,
+               "%s response: provider=%s model=%s HTTP=%s elapsed=%.2fs%s",
+               stage, provider, model, response.status_code, time.monotonic() - started,
+               f" ({', '.join(details)})" if details else "")
+    return response
+
+
+def _completion_text(data, stage):
+    error = data.get("error")
+    if error:
+        code = error.get("code") if isinstance(error, dict) else None
+        if code in ("content_filter", "content_policy_violation", "moderation_blocked"):
+            logger.info("%s skipped: provider reported content moderation", stage)
+        elif isinstance(code, int):
+            logger.warning("%s skipped: provider error inside response (code=%s)", stage, code)
+        else:
+            logger.warning("%s skipped: provider error inside response", stage)
+        return None
+
     choices = data.get("choices") or []
     if not choices:
+        logger.info("%s skipped: provider returned no completion choices", stage)
         return None
 
     choice = choices[0]
     message = choice.get("message") or {}
-    if choice.get("finish_reason") == "content_filter" or message.get("refusal"):
+    finish = choice.get("finish_reason")
+    if finish == "content_filter":
+        logger.info("%s skipped: finish_reason=content_filter", stage)
+        return None
+    if message.get("refusal"):
+        logger.info("%s skipped: provider returned a refusal field", stage)
         return None
 
     text = (message.get("content") or "").strip()
-    if text.lower().startswith(("skip", "i can't", "i cannot", "i’m sorry", "i'm sorry", "извините", "я не могу")):
+    if not text:
+        reason = "output token limit reached" if finish == "length" else "empty completion text"
+        usage = data.get("usage") or {}
+        token_details = usage.get("completion_tokens_details") or {}
+        reasoning_tokens = token_details.get("reasoning_tokens")
+        if isinstance(reasoning_tokens, int):
+            logger.info("%s skipped: %s (reasoning_tokens=%s)", stage, reason, reasoning_tokens)
+        else:
+            logger.info("%s skipped: %s", stage, reason)
         return None
-    return text or None
+    if text.lower().startswith("skip"):
+        logger.info("%s skipped: model returned SKIP", stage)
+        return None
+    if text.lower().startswith(("i can't", "i cannot", "i’m sorry", "i'm sorry", "извините", "я не могу")):
+        logger.info("%s skipped: model returned a refusal in plain text", stage)
+        return None
+    logger.info("%s completion received: characters=%s", stage, len(text))
+    return text
 
 
 def _call_ai_chat(prompt, system_prompt, max_tokens=140, temperature=0.8, retries=1):
@@ -530,17 +600,19 @@ def _call_ai_chat(prompt, system_prompt, max_tokens=140, temperature=0.8, retrie
     if provider == "groq" and model == "qwen/qwen3.8-27b":
         payload["reasoning_effort"] = "none"
 
-    for attempt in range(max(1, retries)):
+    attempts = max(1, retries)
+    for attempt in range(1, attempts + 1):
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=AI_TIMEOUT_SEC)
+            resp = _post_ai_request("AI caption", provider, url, headers, payload, attempt, attempts)
             if 400 <= resp.status_code < 500 and resp.status_code not in {408, 429}:
                 logger.warning(f"AI caption request rejected ({provider}): HTTP {resp.status_code}")
                 return None
             resp.raise_for_status()
-            return _completion_text(resp.json())
+            return _completion_text(resp.json(), "AI caption")
         except Exception as e:
-            if attempt == max(1, retries) - 1:
-                logger.warning(f"AI caption call failed ({provider}): {e}")
+            logger.warning("AI caption attempt failed: provider=%s model=%s error=%s", provider, model,
+                           type(e).__name__)
+            if attempt == attempts:
                 return None
             time.sleep(0.6)
     return None
@@ -612,6 +684,7 @@ def _call_ai_vision(
     primary_url = _prepare_image_url(raw_data=image_data, raw_url=image_url)
 
     if not primary_url:
+        logger.info("Vision skipped: no usable photo URL or video frame")
         return None
 
     secondary_url = _prepare_image_url(raw_data=secondary_image_data, raw_url=secondary_image_url)
@@ -630,8 +703,9 @@ def _call_ai_vision(
     }
 
     model_candidates = [model] if model else list(VISION_MODELS)
+    attempts = max(1, retries)
     for model_name in model_candidates:
-        for attempt in range(max(1, retries)):
+        for attempt in range(1, attempts + 1):
             try:
                 payload = {
                     "model": model_name,
@@ -643,24 +717,22 @@ def _call_ai_vision(
                     ],
                 }
 
-                resp = requests.post(url, headers=headers, json=payload, timeout=AI_TIMEOUT_SEC)
+                resp = _post_ai_request("Vision", "openrouter", url, headers, payload, attempt, attempts)
 
                 if 400 <= resp.status_code < 500 and resp.status_code not in {404, 408, 429}:
                     logger.warning(f"Vision request rejected ({model_name}): HTTP {resp.status_code}")
                     return None
 
                 resp.raise_for_status()
-                result = _completion_text(resp.json())
+                result = _completion_text(resp.json(), "Vision")
 
                 if result:
                     logger.info(f"Vision used model: {model_name}")
                     return result
-                logger.info(f"Vision returned no usable description ({model_name})")
                 return None
             except Exception as e:
-                if attempt == max(1, retries) - 1:
-                    logger.warning(f"Vision model {model_name} failed: {e}")
-                else:
+                logger.warning("Vision attempt failed: model=%s error=%s", model_name, type(e).__name__)
+                if attempt < attempts:
                     time.sleep(0.5)
                 continue
 
@@ -711,12 +783,14 @@ def _extract_visual_hint(
         retries=1,
     )
 
+    if not hint:
+        return None
     if _is_non_informative(hint):
-        logger.info("Vision hint unavailable: empty/non-informative response from vision models")
+        logger.info("Vision hint skipped: model returned a placeholder")
         return None
 
     normalized = hint.replace("\n", " ").strip()
-    logger.info(f"Vision hint used: {normalized[:80]}")
+    logger.info("Vision hint accepted: characters=%s", len(normalized))
     return normalized
 
 
