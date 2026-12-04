@@ -53,7 +53,7 @@ AI_BODY_MIN_WORDS = int(os.environ.get("AI_BODY_MIN_WORDS", "16"))
 AI_BODY_MAX_WORDS = int(os.environ.get("AI_BODY_MAX_WORDS", "24"))
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o-mini")
 ENABLE_AI_VISION = os.environ.get("ENABLE_AI_VISION", "false").lower() in ("1", "true", "yes", "on")
 ENABLE_STYLE_BLOCK = os.environ.get("ENABLE_STYLE_BLOCK", "true").lower() in ("1", "true", "yes", "on")
@@ -75,15 +75,9 @@ STYLE_VARIANTS = ("classic", "story", "minimal")
 FRAME_EMOJI_AI = ("✨", "💫", "🌌")
 FRAME_EMOJI_3D = ("🔥", "🎯", "🧨")
 
-# Список vision-моделей: фоллбек от лучшей к запасной
 VISION_MODELS = [
-    "google/gemma-4-31b-it:free",      # ✅ актуальная, апрель 2026
-    "google/gemma-4-26b-a4b-it:free",   # ✅ актуальная
-    "moonshotai/kimi-vl-a3b-thinking:free",  # правильный ID
-    "google/gemma-3-27b-it:free",
-    "google/gemma-3-12b-it:free",
-    "google/gemma-3-4b-it:free", 
-    "nvidia/nemotron-nano-2-vl-8b:free",# добавь
+    "google/gemma-4-26b-a4b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
 ]
 
 # ==================== WALLPAPER CAPTION ====================
@@ -486,6 +480,22 @@ def _available_ai_provider():
     return None
 
 
+def _completion_text(data):
+    choices = data.get("choices") or []
+    if not choices:
+        return None
+
+    choice = choices[0]
+    message = choice.get("message") or {}
+    if choice.get("finish_reason") == "content_filter" or message.get("refusal"):
+        return None
+
+    text = (message.get("content") or "").strip()
+    if text.lower().startswith(("skip", "i can't", "i cannot", "i’m sorry", "i'm sorry", "извините", "я не могу")):
+        return None
+    return text or None
+
+
 def _call_ai_chat(prompt, system_prompt, max_tokens=140, temperature=0.8, retries=1):
     provider = _available_ai_provider()
     if not provider:
@@ -500,6 +510,10 @@ def _call_ai_chat(prompt, system_prompt, max_tokens=140, temperature=0.8, retrie
         api_key = OPENROUTER_API_KEY
         model = OPENROUTER_MODEL
 
+    if not api_key:
+        logger.info(f"AI caption skipped: {provider} API key is not set")
+        return None
+
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -513,15 +527,17 @@ def _call_ai_chat(prompt, system_prompt, max_tokens=140, temperature=0.8, retrie
             {"role": "user", "content": prompt},
         ],
     }
+    if provider == "groq" and model == "qwen/qwen3.8-27b":
+        payload["reasoning_effort"] = "none"
 
     for attempt in range(max(1, retries)):
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=AI_TIMEOUT_SEC)
+            if 400 <= resp.status_code < 500 and resp.status_code not in {408, 429}:
+                logger.warning(f"AI caption request rejected ({provider}): HTTP {resp.status_code}")
+                return None
             resp.raise_for_status()
-            data = resp.json()
-            text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-            text = str(text).strip()
-            return text or None
+            return _completion_text(resp.json())
         except Exception as e:
             if attempt == max(1, retries) - 1:
                 logger.warning(f"AI caption call failed ({provider}): {e}")
@@ -629,25 +645,21 @@ def _call_ai_vision(
 
                 resp = requests.post(url, headers=headers, json=payload, timeout=AI_TIMEOUT_SEC)
 
-                if resp.status_code != 200:
-                    logger.warning(f"Vision model {model_name} status={resp.status_code}: {resp.text[:200]}")
-
-                if resp.status_code == 404:
-                    logger.debug(f"Vision model not found, skipping: {model_name}")
-                    break
+                if 400 <= resp.status_code < 500 and resp.status_code not in {404, 408, 429}:
+                    logger.warning(f"Vision request rejected ({model_name}): HTTP {resp.status_code}")
+                    return None
 
                 resp.raise_for_status()
-                data = resp.json()
-                result = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-                result = str(result).strip()
+                result = _completion_text(resp.json())
 
                 if result:
                     logger.info(f"Vision used model: {model_name}")
                     return result
-                break
+                logger.info(f"Vision returned no usable description ({model_name})")
+                return None
             except Exception as e:
                 if attempt == max(1, retries) - 1:
-                    logger.debug(f"Vision model {model_name} failed: {e}")
+                    logger.warning(f"Vision model {model_name} failed: {e}")
                 else:
                     time.sleep(0.5)
                 continue
@@ -684,8 +696,8 @@ def _extract_visual_hint(
     system = (
         "You are an image description assistant for an art content platform. "
         "Always respond with a short factual description of what you see. "
-        "Focus on composition, lighting, pose, and atmosphere. "
-        "Never refuse. Never add warnings or disclaimers."
+        "Focus on composition, lighting, clothing, and setting. Avoid explicit detail. "
+        "If you cannot describe the image, return SKIP."
     )
     hint = _call_ai_vision(
         prompt,
@@ -722,11 +734,7 @@ def _generate_ai_body(
     if not ENABLE_AI_CAPTION:
         return None
 
-    # Проверяем теги ДО любых API вызовов
     content_tags = [t for t in safe_tags if len(t) > 3]
-    if len(content_tags) < 3:
-        logger.info(f"AI body skipped: too few content tags ({len(content_tags)})")
-        return None
 
     visual_hint = _extract_visual_hint(
         content_type,
@@ -741,17 +749,18 @@ def _generate_ai_body(
         return None
 
     system_prompt = """
-Ты — 27-летний пацан, скидываешь другу в личку контент который сам нашёл и офигел.
-Пишешь как в реальном чате — коротко, грязно, без прелюдий.
+Пиши короткую подпись на русском для Telegram-канала ErosLab.
+Если не можешь дать нейтральную подпись, ответь только SKIP.
+Выбери одну конкретную деталь из описания кадра: взгляд, свет, жест или предмет.
+Если эта деталь сама подсказывает шутку, добавь сухую реплику или лёгкую иронию.
+Если шутка звучит натянуто, оставь короткое наблюдение.
+Теги дают контекст. Не придумывай действия и детали, которых нет в описании кадра.
+Избегай мата, нарочитого сленга, заигрывания с читателем и рекламных клише.
+Объём: обычно одно предложение, максимум два. Эмодзи необязательны, максимум одно.
 
-Главное правило: каждый раз пиши по-разному. Никогда не начинай одинаково.
-Меняй структуру: иногда начни с эмоции, иногда с описания, иногда с вопроса другу,
-иногда с восклицания, иногда просто с глагола что она делает.
-
-Объём: 1-2 предложения максимум. Без списков, без запятых через слово.
-Мат — как специя, не как основа. Эмодзи — 1-2, органично.
-Никаких технических слов: AI, анимация, рендер, сцена, модель.
-Пиши про то что видишь — формы, движение, взгляд, поза. Только мясо.
+Примеры тона, их формулировки не повторяй:
+Крылья заняли весь кадр. Места для скромности не осталось.
+Один фонарь, а тени хватило на всю улицу.
 """
 
     prompt_parts = [
@@ -763,7 +772,7 @@ def _generate_ai_body(
     if visual_hint:
         prompt_parts.append(f"По картинке: {visual_hint}")
 
-    prompt_parts.append("Длина: строго 1-2 предложения, не больше 25 слов. Только текст.")
+    prompt_parts.append(f"Только подпись, не больше {AI_BODY_MAX_CHARS} символов и 20 слов.")
 
     final_prompt = "\n".join(prompt_parts)
 
@@ -771,7 +780,7 @@ def _generate_ai_body(
         final_prompt,
         system_prompt,
         max_tokens=160,
-        temperature=0.9,
+        temperature=0.7,
         retries=2,
     )
 
@@ -791,7 +800,7 @@ def _generate_ai_body(
             logger.info(f"AI body rejected: bad phrase '{phrase}'")
             return None
 
-    if len(result) < 45 or _word_count(result) < 7:
+    if len(result) < 20 or _word_count(result) < 4:
         logger.info(f"AI body rejected: too short ({len(result)} chars)")
         return None
 
