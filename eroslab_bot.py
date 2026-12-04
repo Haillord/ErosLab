@@ -55,6 +55,7 @@ CIVITAI_API_KEY     = os.environ.get("CIVITAI_API_KEY", "")
 WATERMARK_TEXT   = "📣 @eroslabai"
 SUPPORT_LINK = '<a href="https://boosty.to/eroslabai/donate">❤️ Donate</a>'
 SOURCE_HASHTAGS = {"civitai": "CivitAI", "rule34": "Rule34", "rule34gen": "Rule34Gen"}
+COMMON_HASHTAGS = ("DigitalArt", "Арт", "18Plus")
 WATERMARK_IMAGE_TEXT = os.environ.get("WATERMARK_IMAGE_TEXT", "@eroslaab")
 WATERMARK_IMAGE_OPACITY = float(os.environ.get("WATERMARK_IMAGE_OPACITY", "0.3"))
 MIN_LIKES        = 10
@@ -1365,6 +1366,8 @@ async def main():
         date=caption_date,
         prompt_hint=item.get("prompt"),
         source_hashtag=SOURCE_HASHTAGS.get(item.get("source")),
+        common_hashtags=COMMON_HASHTAGS,
+        max_hashtags=6,
     )
 
     if random.randrange(5) == 0:
