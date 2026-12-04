@@ -53,7 +53,7 @@ TELEGRAM_CHANNEL_ID = os.environ.get("TELEGRAM_CHANNEL_ID", "@eroslabai")
 CIVITAI_API_KEY     = os.environ.get("CIVITAI_API_KEY", "")
 
 WATERMARK_TEXT   = "📣 @eroslabai"
-SUPPORT_LINK = '<a href="https://boosty.to/eroslabai/donate">❤️ Donate</a>'
+SUPPORT_LINK = '<a href="https://boosty.to/eroslabai/donate">❤️ <b>Support ErosLab</b></a>'
 SOURCE_HASHTAGS = {"civitai": "CivitAI", "rule34": "Rule34", "rule34gen": "Rule34Gen"}
 COMMON_HASHTAGS = ("DigitalArt", "Арт", "18Plus")
 WATERMARK_IMAGE_TEXT = os.environ.get("WATERMARK_IMAGE_TEXT", "@eroslaab")
