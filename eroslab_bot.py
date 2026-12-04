@@ -53,6 +53,7 @@ TELEGRAM_CHANNEL_ID = os.environ.get("TELEGRAM_CHANNEL_ID", "@eroslabai")
 CIVITAI_API_KEY     = os.environ.get("CIVITAI_API_KEY", "")
 
 WATERMARK_TEXT   = "📣 @eroslabai"
+SUPPORT_LINK = '<a href="https://boosty.to/eroslabai/donate">❤️ Donate</a>'
 WATERMARK_IMAGE_TEXT = os.environ.get("WATERMARK_IMAGE_TEXT", "@eroslaab")
 WATERMARK_IMAGE_OPACITY = float(os.environ.get("WATERMARK_IMAGE_OPACITY", "0.3"))
 MIN_LIKES        = 10
@@ -1348,6 +1349,11 @@ async def main():
         date=caption_date,
         prompt_hint=item.get("prompt"),
     )
+
+    if random.randrange(5) == 0:
+        caption_with_support = f"{caption}\n\n{SUPPORT_LINK}"
+        if len(caption_with_support) <= 1024:
+            caption = caption_with_support
 
     logger.info(f"Tags for caption ({len(caption_tags)}): {caption_tags[:8]}")
     logger.info(f"Caption preview: {caption[:100]}")
