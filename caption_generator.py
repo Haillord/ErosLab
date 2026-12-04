@@ -48,6 +48,7 @@ ENABLE_AI_CTA = os.environ.get("ENABLE_AI_CTA", "true").lower() in ("1", "true",
 UNIVERSAL_CTA = os.environ.get("UNIVERSAL_CTA", "💬 Как тебе этот пост?").strip()
 AI_PROVIDER = os.environ.get("AI_PROVIDER", "auto").strip().lower()
 AI_TIMEOUT_SEC = int(os.environ.get("AI_TIMEOUT_SEC", "12"))
+AI_VISION_TIMEOUT_SEC = int(os.environ.get("AI_VISION_TIMEOUT_SEC", "30"))
 AI_BODY_MIN_CHARS = int(os.environ.get("AI_BODY_MIN_CHARS", "90"))
 AI_BODY_MAX_CHARS = int(os.environ.get("AI_BODY_MAX_CHARS", "150"))
 AI_BODY_MIN_WORDS = int(os.environ.get("AI_BODY_MIN_WORDS", "16"))
@@ -481,12 +482,12 @@ def _available_ai_provider():
     return None
 
 
-def _post_ai_request(stage, provider, url, headers, payload, attempt, attempts):
+def _post_ai_request(stage, provider, url, headers, payload, attempt, attempts, *, timeout):
     model = payload["model"]
     logger.info("%s request: provider=%s model=%s attempt=%s/%s timeout=%ss",
-                stage, provider, model, attempt, attempts, AI_TIMEOUT_SEC)
+                stage, provider, model, attempt, attempts, timeout)
     started = time.monotonic()
-    response = requests.post(url, headers=headers, json=payload, timeout=AI_TIMEOUT_SEC)
+    response = requests.post(url, headers=headers, json=payload, timeout=timeout)
     details = []
     if not response.ok:
         try:
@@ -603,7 +604,8 @@ def _call_ai_chat(prompt, system_prompt, max_tokens=140, temperature=0.8, retrie
     attempts = max(1, retries)
     for attempt in range(1, attempts + 1):
         try:
-            resp = _post_ai_request("AI caption", provider, url, headers, payload, attempt, attempts)
+            resp = _post_ai_request("AI caption", provider, url, headers, payload, attempt, attempts,
+                                    timeout=AI_TIMEOUT_SEC)
             if 400 <= resp.status_code < 500 and resp.status_code not in {408, 429}:
                 logger.warning(f"AI caption request rejected ({provider}): HTTP {resp.status_code}")
                 return None
@@ -719,7 +721,8 @@ def _call_ai_vision(
                 if model_name == "nvidia/nemotron-3.5-super-vl:free":
                     payload["reasoning"] = {"enabled": False}
 
-                resp = _post_ai_request("Vision", "openrouter", url, headers, payload, attempt, attempts)
+                resp = _post_ai_request("Vision", "openrouter", url, headers, payload, attempt, attempts,
+                                        timeout=AI_VISION_TIMEOUT_SEC)
 
                 if 400 <= resp.status_code < 500 and resp.status_code not in {404, 408, 429}:
                     logger.warning(f"Vision request rejected ({model_name}): HTTP {resp.status_code}")

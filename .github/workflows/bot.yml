@@ -81,6 +81,7 @@ jobs:
           AI_DRY_RUN: "false"
           AI_PROVIDER: "groq"
           AI_TIMEOUT_SEC: "12"
+          AI_VISION_TIMEOUT_SEC: "30"
           GROQ_MODEL: "qwen/qwen3.8-27b"
           ENABLE_STYLE_BLOCK: "true"
           STYLE_BLOCK_MAX_ITEMS: "3"
