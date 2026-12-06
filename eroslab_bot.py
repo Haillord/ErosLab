@@ -14,9 +14,11 @@ import subprocess
 import tempfile
 import time
 import requests
+from datetime import datetime
 from io import BytesIO
 from gist_storage import load_all_state, save_all_state
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 from PIL import Image
 import telegram
 from telegram import Bot
@@ -88,6 +90,8 @@ CONTENT_STATE_FILE = "content_state.json"
 STATS_FILE = "stats.json"
 MAX_HISTORY_SIZE = 5000
 STATS_TZ = os.environ.get("STATS_TZ", "Europe/Moscow")
+DAILY_PAID_POST_STARS = int(os.environ.get("DAILY_PAID_POST_STARS", "0"))
+DAILY_PAID_POST_FILE = "daily_paid_post.json"
 
 BLACKLIST_TAGS = {
     # Gore/violence
@@ -212,6 +216,27 @@ def save_all():
         "content_state.json": content_state,
         "stats.json":         _load_stats(),
     })
+
+
+def _reserve_daily_paid_post(channel_id, now=None):
+    if not 1 <= DAILY_PAID_POST_STARS <= 2500:
+        return False
+
+    try:
+        now = now or datetime.now(ZoneInfo(STATS_TZ))
+        day = now.date().isoformat()
+        # Cloudflare запускает основной бот в 01:17, 03:17, …, 23:17 по Москве.
+        slot = random.Random(f"{channel_id}:{day}").randrange(12)
+        if now.hour * 60 + now.minute < 77 + 120 * slot:
+            return False
+
+        state = load_all_state(strict=True).get(DAILY_PAID_POST_FILE, {})
+        if not isinstance(state, dict) or state.get("day") == day:
+            return False
+        return save_all_state({DAILY_PAID_POST_FILE: {"day": day}})
+    except Exception:
+        logger.warning("Paid post skipped: could not reserve the daily slot")
+        return False
 
 # ==================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ====================
 def clean_tags(tags):
@@ -1379,7 +1404,28 @@ async def main():
     logger.info(f"Caption preview: {caption[:100]}")
 
     try:
-        if is_video:
+        paid_post = _reserve_daily_paid_post(target_chat_id)
+        if paid_post:
+            logger.info(f"Sending paid post for {DAILY_PAID_POST_STARS} Stars")
+            if is_video:
+                video_io = BytesIO(_shared_strip_video_metadata(data))
+                video_io.name = "video.mp4"
+                media = [telegram.InputPaidMediaVideo(media=video_io, supports_streaming=True)]
+            else:
+                media = []
+                paid_entries = image_pack if use_image_pack else image_pack[:1]
+                for index, entry in enumerate(paid_entries, start=1):
+                    photo_data = _apply_watermark_for_image_bytes(entry["data"], entry["item"]["url"])
+                    photo_io = BytesIO(_fit_photo_size_for_telegram(photo_data))
+                    photo_io.name = f"image_{index}.jpg"
+                    media.append(telegram.InputPaidMediaPhoto(media=photo_io))
+
+            # Не повторяем отправку при неопределённом результате запроса.
+            await bot.send_paid_media(
+                chat_id=target_chat_id, star_count=DAILY_PAID_POST_STARS, media=media,
+                caption=caption, parse_mode="HTML", write_timeout=60, read_timeout=60,
+            )
+        elif is_video:
             logger.info("Sending as video")
             # Очищаем метаданные видео
             clean_data = _shared_strip_video_metadata(data)

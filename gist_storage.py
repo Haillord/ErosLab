@@ -20,6 +20,7 @@ LOCAL_STATE_FILES = {
     "posted_ids.json",
     "posted_hashes.json",
     "content_state.json",
+    "daily_paid_post.json",
     "stats.json",
     "posted_ids_wallpapers.json",
     "posted_hashes_wallpapers.json",
@@ -28,12 +29,14 @@ LOCAL_STATE_FILES = {
 }
 
 
-def load_all_state() -> Dict[str, Any]:
+def load_all_state(*, strict: bool = False) -> Dict[str, Any]:
     """
     Загружает всё состояние из Gist
     Возвращает словарь {имя_файла: содержимое}
     """
     if not GIST_TOKEN or not GIST_ID:
+        if strict:
+            raise RuntimeError("Gist credentials are required")
         # Fallback на локальные файлы для локальной разработки
         return _load_from_local_files()
 
@@ -51,6 +54,8 @@ def load_all_state() -> Dict[str, Any]:
 
         return state
     except Exception as e:
+        if strict:
+            raise
         print(f"⚠️  Ошибка загрузки из Gist: {e}")
         return _load_from_local_files()
 

@@ -1,6 +1,9 @@
 name: ErosLab Bot
 on:
   workflow_dispatch:
+concurrency:
+  group: eroslab-main-publish
+  cancel-in-progress: false
 jobs:
   post:
     runs-on: ubuntu-latest
@@ -87,4 +90,5 @@ jobs:
           STYLE_BLOCK_MAX_ITEMS: "3"
           CAPTION_STYLE: "minimal"
           STATS_TZ: "Europe/Moscow"
+          DAILY_PAID_POST_STARS: "5"
         run: python eroslab_bot.py
