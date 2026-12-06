@@ -22,11 +22,12 @@ from gist_storage import load_all_state, save_all_state
 
 
 logger = logging.getLogger("ErosLab.Games")
-DEFAULT_FEED_URL = "https://itch.io/games/newest/fresh/genre-visual-novel.xml"
+DEFAULT_FEED_URL = "https://itch.io/games/newest/genre-visual-novel/tag-erotic.xml"
 HISTORY_FILE = "posted_games.json"
 MAX_CANDIDATES = 12
 MAX_SCREENSHOTS = 3
 MAX_FEED_RETRY_WAIT = 30
+ADULT_GAME_TAGS = {"adult", "adult-content", "erotic", "nsfw", "18-plus"}
 
 
 def _is_https_host(url, domains):
@@ -88,11 +89,21 @@ def _read_game(session, url, title, feed_description):
         description = BeautifulSoup(feed_description, "html.parser").get_text(" ")
 
     platforms = []
+    adult_tags = set()
     for row in page.select(".game_info_panel_widget tr"):
         cells = row.find_all("td", recursive=False)
-        if len(cells) >= 2 and cells[0].get_text(strip=True).lower() in ("platform", "platforms"):
-            platforms = [link.get_text(" ", strip=True) for link in cells[1].find_all("a")]
-            break
+        if len(cells) < 2:
+            continue
+        label = cells[0].get_text(strip=True).lower()
+        links = cells[1].find_all("a")
+        if label in ("platform", "platforms"):
+            platforms = [link.get_text(" ", strip=True) for link in links]
+        elif label == "tags":
+            for link in links:
+                path = urlsplit(link.get("href", "")).path.rstrip("/")
+                tag = path.rsplit("/tag-", 1)[-1] if "/tag-" in path else ""
+                if tag in ADULT_GAME_TAGS:
+                    adult_tags.add(tag)
 
     images = []
     for node in page.select("meta[property='og:image']") + page.select(".screenshot_list img"):
@@ -113,6 +124,7 @@ def _read_game(session, url, title, feed_description):
     return {
         "url": url, "title": _compact(title, 100), "description": _compact(description, 1000),
         "platforms": platforms, "images": images[:MAX_SCREENSHOTS + 1], "trailer": trailer_url,
+        "adult_tags": sorted(adult_tags),
     }
 
 
@@ -145,7 +157,7 @@ def _format_caption(game):
     if game["trailer"]:
         links.append(f'<a href="{escape(game["trailer"])}">Трейлер</a>')
     sections.append(" · ".join(links))
-    sections.append("#ErosLabGames #IndieGames #Игры")
+    sections.append("#ErosLabGames #IndieGames #Игры #18Plus")
     return "\n\n".join(sections)
 
 
@@ -199,6 +211,20 @@ async def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     publish = os.environ.get("GAMES_PUBLISH", "false").lower() == "true"
+    channel_id = os.environ.get("TELEGRAM_GAMES_CHANNEL_ID", "").strip()
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if publish and not channel_id:
+        raise SystemExit("Set the TELEGRAM_GAMES_CHANNEL_ID secret to the target channel ID or @username.")
+    if publish and not bot_token:
+        raise SystemExit("Set the TELEGRAM_BOT_TOKEN secret before publishing.")
+    target_chat = None
+    if publish:
+        if channel_id.removeprefix("-").isdecimal():
+            target_chat = int(channel_id)
+        elif channel_id.startswith("@") and len(channel_id) > 1:
+            target_chat = channel_id
+        else:
+            raise SystemExit("TELEGRAM_GAMES_CHANNEL_ID must be a numeric channel ID or @username.")
     feed_url = os.environ.get("GAMES_FEED_URL") or DEFAULT_FEED_URL
     if not _is_https_host(feed_url, ("itch.io",)):
         raise ValueError("GAMES_FEED_URL must be an HTTPS itch.io RSS feed")
@@ -219,11 +245,14 @@ async def main():
                         raise
                     logger.warning("Skipping unavailable game page")
                     continue
+                if not game["adult_tags"]:
+                    logger.info("Skipping game without an adult tag: %s", url)
+                    continue
                 photos = _download_photos(session, game["images"])
                 if game["title"] and photos:
                     break
             else:
-                logger.info("No suitable game among the first %s candidates", MAX_CANDIDATES)
+                logger.info("No unpublished game with a verified adult tag and available media")
                 return
         except requests.HTTPError as error:
             if error.response.status_code != 429:
@@ -237,13 +266,19 @@ async def main():
         return
 
     from telegram import Bot
+    from telegram.error import BadRequest, Forbidden
 
-    channel_id = os.environ["TELEGRAM_GAMES_CHANNEL_ID"]
-    async with Bot(os.environ["TELEGRAM_BOT_TOKEN"]) as bot:
+    async with Bot(bot_token) as bot:
         # Reserve before sending so a rerun does not duplicate an ambiguous Telegram response.
         if not save_all_state({HISTORY_FILE: (history + [game["url"]])[-1000:]}):
             raise RuntimeError("Could not reserve the game in Gist")
-        await _publish(bot, channel_id, caption, photos)
+        try:
+            await _publish(bot, target_chat, caption, photos)
+        except (BadRequest, Forbidden):
+            # Telegram confirmed that it rejected the post, so it is safe to retry later.
+            if not save_all_state({HISTORY_FILE: history}):
+                logger.error("Could not release the rejected game post reservation")
+            raise
     logger.info("Published game: %s (%s images)", game["url"], len(photos))
 
 
