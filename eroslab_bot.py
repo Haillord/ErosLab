@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from PIL import Image
 import telegram
 from telegram import Bot
-from caption_generator import generate_caption
+from caption_generator import CHANNEL_LINKS, generate_caption
 from civitai_api import fetch_civitai
 from rule34_api import fetch_rule34
 from rule34gen_api import fetch_rule34gen, download_file as r34gen_download
@@ -53,7 +53,6 @@ TELEGRAM_BOT_TOKEN  = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHANNEL_ID = os.environ.get("TELEGRAM_CHANNEL_ID", "@eroslabai")
 CIVITAI_API_KEY     = os.environ.get("CIVITAI_API_KEY", "")
 
-WATERMARK_TEXT   = "📣 @eroslabai"
 SUPPORT_LINK = '<a href="https://boosty.to/eroslabai/donate">❤️ <b>Support ErosLab</b></a>'
 SOURCE_HASHTAGS = {"civitai": "CivitAI", "rule34": "Rule34", "rule34gen": "Rule34Gen"}
 COMMON_HASHTAGS = ("DigitalArt", "Арт", "18Plus")
@@ -1363,8 +1362,6 @@ async def main():
         image_data=caption_image_data,
         image_url=item["url"] if not is_video else None,
         secondary_image_data=None,
-        watermark=WATERMARK_TEXT,
-        suggestion="💬 Предложка: @Haillord",
         content_type=content_type,
         width=caption_width,
         height=caption_height,
@@ -1377,7 +1374,7 @@ async def main():
     )
 
     if random.randrange(5) == 0:
-        caption_with_support = f"{caption}\n\n{SUPPORT_LINK}"
+        caption_with_support = f"{caption.removesuffix(CHANNEL_LINKS)}{SUPPORT_LINK}\n{CHANNEL_LINKS}"
         if len(caption_with_support) <= 1024:
             caption = caption_with_support
 
@@ -1425,8 +1422,8 @@ async def main():
                     photo_io.name = f"image_{index + 1}.jpg"
                     await send_with_retry(
                         bot.send_photo, chat_id=target_chat_id, photo=photo_io,
-                        caption=caption if index == 0 else None,
-                        parse_mode="HTML" if index == 0 else None,
+                        caption=caption if index == 0 else CHANNEL_LINKS,
+                        parse_mode="HTML",
                         write_timeout=60, read_timeout=60
                     )
             else:

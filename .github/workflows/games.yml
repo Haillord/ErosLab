@@ -6,7 +6,7 @@ on:
       publish:
         description: Publish to Telegram instead of logging a preview
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   group: eroslab-games

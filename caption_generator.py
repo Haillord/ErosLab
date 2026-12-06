@@ -18,6 +18,12 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+CHANNEL_LINKS = "\n".join((
+    '<a href="https://t.me/eroslabgames">🎮 ErosLab Games 18+</a>',
+    '<a href="https://t.me/eroslaab">🖼️ ErosLab Wallpaper</a>',
+    '<a href="https://t.me/eroslabai">🔥 ErosLabAI 18+</a>',
+))
+
 
 # ==================== FILTERS ====================
 
@@ -153,8 +159,6 @@ def generate_wallpaper_caption(
     width=None,
     height=None,
     date=None,
-    suggestion="💬 Предложи обои: @Haillord",
-    watermark="📢 @eroslabwallpaper",
     source=None,
     post_id=None,
 ):
@@ -171,7 +175,7 @@ def generate_wallpaper_caption(
         ❤️ 342 реакции
         </blockquote>
 
-        💬 Предложи обои: @Haillord · 📢 @eroslabwallpaper
+        Ссылки на каналы ErosLab
     """
 
     # Заголовок отключен
@@ -213,10 +217,6 @@ def generate_wallpaper_caption(
         tech_parts.append(likes_line)
     tech_block = f"<blockquote>{chr(10).join(tech_parts)}</blockquote>" if tech_parts else ""
 
-    # Футер
-    safe_watermark = _escape_html(watermark)
-    footer = f"{suggestion} · {safe_watermark}"
-
     # Собираем итоговый пост
     parts = []
     if title:
@@ -238,16 +238,7 @@ def generate_wallpaper_caption(
             source_link = f'<a href="https://civitai.com/images/{post_id.replace("civitai_", "")}">✨ CivitAI</a>'
             parts.append(source_link)
 
-    # Кросс промо между каналами с вероятностью ~80%
-    if random.random() < 0.8:
-        if watermark and "@eroslaab" in watermark:
-            # Это пост в канале обоев → ссылаемся на основной канал
-            parts.append(f'<a href="https://t.me/+P3yEVmH-EK82NDky">🔥 Hot 🔞</a>')
-        elif watermark and "@eroslabai" in watermark:
-            # Это пост в основном канале → ссылаемся на обои
-            parts.append(f'<a href="https://t.me/eroslabwallpaper">🤍 Wallpapers</a>')
-
-    parts.append(footer)
+    parts.append(CHANNEL_LINKS)
 
     # Двойной перенос только перед footer для небольшого расстояния
     return "\n".join(parts[:-1]) + "\n\n" + parts[-1] if len(parts) > 1 else "\n".join(parts)
@@ -930,15 +921,10 @@ def _inject_prompt_block(caption: str, prompt_hint: str) -> str:
 
 def generate_caption(tags, rating, likes, image_data=None, image_url=None,
                      secondary_image_data=None, secondary_image_url=None,
-                     watermark="📣 @eroslabai", suggestion="💬 Предложка: @Haillord",
                      content_type="ai", width=None, height=None,
                      file_size=None, date=None, prompt_hint=None, source_hashtag=None,
                      common_hashtags=(), max_hashtags=MAX_HASHTAGS):
     """Builds caption with hashtags, AI body and optional prompt block."""
-
-    safe_watermark = _escape_html(watermark)
-    clickable_suggestion = '<a href="https://t.me/Haillord">💬 Предложка</a>'
-    footer = f"{safe_watermark} · {clickable_suggestion}"
 
     safe_tags = _clean_caption_tags(_safe_tags(tags))
 
@@ -972,7 +958,7 @@ def generate_caption(tags, rating, likes, image_data=None, image_url=None,
         body_text=body_text,
         style_block="",
         hashtags=hashtags,
-        footer=footer,
+        footer=CHANNEL_LINKS,
         safe_tags=safe_tags,
         width=width,
         height=height,
