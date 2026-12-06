@@ -91,22 +91,16 @@ def _read_game(session, url, title, feed_description):
     if not description:
         description = BeautifulSoup(feed_description, "html.parser").get_text(" ")
 
-    platforms = []
     tags = []
     for row in page.select(".game_info_panel_widget tr"):
         cells = row.find_all("td", recursive=False)
-        if len(cells) < 2:
+        if len(cells) < 2 or cells[0].get_text(strip=True).lower() != "tags":
             continue
-        label = cells[0].get_text(strip=True).lower()
-        links = cells[1].find_all("a")
-        if label in ("platform", "platforms"):
-            platforms = [link.get_text(" ", strip=True) for link in links]
-        elif label == "tags":
-            for link in links:
-                path = urlsplit(link.get("href", "")).path.rstrip("/")
-                tag = path.rsplit("/tag-", 1)[-1] if "/tag-" in path else ""
-                if tag and tag not in tags:
-                    tags.append(tag)
+        for link in cells[1].find_all("a"):
+            path = urlsplit(link.get("href", "")).path.rstrip("/")
+            tag = path.rsplit("/tag-", 1)[-1] if "/tag-" in path else ""
+            if tag and tag not in tags:
+                tags.append(tag)
 
     images = []
     for node in page.select("meta[property='og:image']") + page.select(".screenshot_list img"):
@@ -140,7 +134,7 @@ def _read_game(session, url, title, feed_description):
 
     return {
         "url": url, "title": _compact(title, 100), "description": _compact(description, 1000),
-        "platforms": platforms, "images": images[:MAX_SCREENSHOTS + 1],
+        "images": images[:MAX_SCREENSHOTS + 1],
         "trailer": trailer_url or video_url, "video": video_url,
         "adult_tags": sorted(ADULT_GAME_TAGS.intersection(tags)), "tags": tags,
     }
@@ -212,9 +206,6 @@ def _format_caption(game):
     sections = [f"<b>{escape(game['title'])}</b>"]
     if description:
         sections.append(f"<blockquote>{escape(description)}</blockquote>")
-    if game["platforms"]:
-        platforms = _compact(", ".join(game["platforms"]), 100)
-        sections.append(f"<b>Платформы</b> · {escape(platforms)}")
     if game["trailer"]:
         sections.append(f'<a href="{escape(game["trailer"])}">Трейлер</a>')
     sections.append(_format_hashtags(game["tags"]))
