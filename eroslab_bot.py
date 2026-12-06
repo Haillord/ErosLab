@@ -29,7 +29,6 @@ from rule34gen_api import fetch_rule34gen, download_file as r34gen_download
 from watermark import add_watermark, add_watermark_to_video, should_add_watermark
 from utils_state import (
     load_json as _shared_load_json,
-    save_json as _shared_save_json,
     get_stats_day_key as _shared_get_stats_day_key,
     load_stats as _shared_load_stats,
     increment_metrics as _shared_increment_metrics,
@@ -86,7 +85,6 @@ ENABLE_RULE34GEN = os.environ.get("ENABLE_RULE34GEN", "false").lower() in ("1", 
 
 HISTORY_FILE = "posted_ids.json"
 HASHES_FILE  = "posted_hashes.json"
-CONTENT_STATE_FILE = "content_state.json"
 STATS_FILE = "stats.json"
 MAX_HISTORY_SIZE = 5000
 STATS_TZ = os.environ.get("STATS_TZ", "Europe/Moscow")
@@ -168,9 +166,6 @@ logger = logging.getLogger(__name__)
 def load_json(path, default):
     return _shared_load_json(path, default, logger)
 
-def save_json(path, data):
-    _shared_save_json(path, data)
-
 _state = load_all_state()
 posted_ids    = set(_state.get("posted_ids.json", []))
 posted_hashes = set(_state.get("posted_hashes.json", []))
@@ -200,12 +195,8 @@ def get_next_content_type():
     return "ai"
 
 def get_next_media_type():
-    """Строгое распределение: 85% video, 15% image."""
-    global content_state
-    media_type = "video" if 1 == 1 else "image"
-    content_state["last_media"] = media_type
-    save_json(CONTENT_STATE_FILE, content_state)
-    return media_type
+    """Выбирает формат бесплатного поста."""
+    return "image" if random.random() < 0.15 else "video"
 
 def save_all():
     trimmed_ids    = list(posted_ids)[-MAX_HISTORY_SIZE:]
@@ -218,9 +209,9 @@ def save_all():
     })
 
 
-def _reserve_daily_paid_post(channel_id, now=None):
+def _due_paid_post_day(channel_id, now=None):
     if not 1 <= DAILY_PAID_POST_STARS <= 2500:
-        return False
+        return None
 
     try:
         now = now or datetime.now(ZoneInfo(STATS_TZ))
@@ -228,15 +219,15 @@ def _reserve_daily_paid_post(channel_id, now=None):
         # Cloudflare запускает основной бот в 01:17, 03:17, …, 23:17 по Москве.
         slot = random.Random(f"{channel_id}:{day}").randrange(12)
         if now.hour * 60 + now.minute < 77 + 120 * slot:
-            return False
+            return None
 
         state = load_all_state(strict=True).get(DAILY_PAID_POST_FILE, {})
         if not isinstance(state, dict) or state.get("day") == day:
-            return False
-        return save_all_state({DAILY_PAID_POST_FILE: {"day": day}})
+            return None
+        return day
     except Exception:
-        logger.warning("Paid post skipped: could not reserve the daily slot")
-        return False
+        logger.warning("Paid post skipped: could not check the daily slot")
+        return None
 
 # ==================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ====================
 def clean_tags(tags):
@@ -738,7 +729,7 @@ def _is_video_item(item: dict) -> bool:
         return True
     if mime == "image/gif":
         return False
-    return _is_video(item.get("url", ""))
+    return item.get("media_type") == "video" or _is_video(item.get("url", ""))
 
 
 def _is_photo_item(item: dict) -> bool:
@@ -834,7 +825,7 @@ def _load_source_weights() -> dict:
     return default
 
 
-async def fetch_candidates_once():
+async def fetch_candidates_once(media_type):
     """
     Выбирает источник по взвешенной случайности и возвращает (source, fresh_items).
 
@@ -846,6 +837,8 @@ async def fetch_candidates_once():
       (у него фильтрация встроена внутри fetch_civitai()).
     """
 
+    matches_media = _is_photo_item if media_type == "image" else lambda item: not _is_photo_item(item)
+
     # ── Режим отладки: только Rule34Gen ──────────────────────────────────
     if TEST_RULE34GEN_ONLY:
         logger.info("Source: Rule34Gen only (TEST_RULE34GEN_ONLY=True)")
@@ -854,33 +847,32 @@ async def fetch_candidates_once():
             logger.warning("TEST_RULE34GEN_ONLY=True и Rule34Gen ничего не вернул")
             return "rule34gen", []
         # Не фильтруем по posted_ids — первый пост всё равно не постился
-        fresh = [i for i in items if not has_blacklisted(i.get("tags", []))]
+        fresh = [i for i in items if matches_media(i) and not has_blacklisted(i.get("tags", []))]
         logger.info(f"Rule34Gen fresh: {len(fresh)} / {len(items)}")
         return "rule34gen", fresh
 
     # ── Режим отладки: только CivitAI ─────────────────────────────────────
     if TEST_CIVITAI_ONLY:
         logger.info("Source: CivitAI only (TEST_CIVITAI_ONLY=True)")
-        items = await asyncio.to_thread(fetch_civitai)
+        items = await asyncio.to_thread(fetch_civitai, media_type=media_type)
         if not items:
             logger.warning("TEST_CIVITAI_ONLY=True и CivitAI ничего не вернул")
             return "civitai", []
-        fresh = [i for i in items if i["id"] not in posted_ids]
+        fresh = [i for i in items if i["id"] not in posted_ids and matches_media(i)]
         logger.info(f"CivitAI fresh: {len(fresh)} / {len(items)}")
         return "civitai", fresh
 
     # ── Собираем доступные источники ──────────────────────────────────────
     async def _fetch_rule34_async():
         content_type = get_next_content_type()
-        media_type = get_next_media_type()
         logger.info(f"Rule34 content_type={content_type}, media_type={media_type}")
         return await asyncio.to_thread(fetch_rule34, limit=100, content_type=content_type, media_type=media_type)
 
     available = {
-        "civitai":     lambda: asyncio.to_thread(fetch_civitai),
+        "civitai":     lambda: asyncio.to_thread(fetch_civitai, media_type=media_type),
         "rule34":      _fetch_rule34_async,
     }
-    if ENABLE_RULE34GEN:
+    if ENABLE_RULE34GEN and media_type == "video":
         available["rule34gen"] = fetch_rule34gen
 
     weights_cfg = _load_source_weights()
@@ -915,7 +907,7 @@ async def fetch_candidates_once():
             logger.warning(f"{source}: пустой ответ, пробуем следующий")
             continue
 
-        fresh = [i for i in items if i["id"] not in posted_ids]
+        fresh = [i for i in items if i["id"] not in posted_ids and matches_media(i)]
 
         if source != "civitai":
             fresh = [i for i in fresh if not has_blacklisted(i.get("tags", []))]
@@ -1100,33 +1092,19 @@ async def main():
     MAX_FILE_SIZE = 50 * 1024 * 1024
     MAX_ATTEMPTS  = 10
 
-    source, fresh_items = await fetch_candidates_once()
+    paid_day = _due_paid_post_day(target_chat_id)
+    media_type = "video" if paid_day else get_next_media_type()
+    logger.info(f"Requested media type: {media_type} (paid_slot={bool(paid_day)})")
+    source, fresh_items = await fetch_candidates_once(media_type)
     if not fresh_items:
         logger.info("No more fresh posts available")
         run_metrics["skip_no_item"] += 1
         flush_stats_once()
         return
 
-    video_items = [i for i in fresh_items if _is_video_item(i)]
-    photo_items = [i for i in fresh_items if not _is_video_item(i)]
-
-    random.shuffle(video_items)
-    random.shuffle(photo_items)
-
-    if video_items and 1 == 1:
-        attempts_pool = (video_items + photo_items)[:MAX_ATTEMPTS]
-        logger.info(
-            f"Attempts pool: video-first "
-            f"({len(video_items)} videos, {len(photo_items)} photos, "
-            f"pool_size={len(attempts_pool)}, total_fresh={len(fresh_items)})"
-        )
-    else:
-        attempts_pool = (photo_items + video_items)[:MAX_ATTEMPTS]
-        logger.info(
-            f"Attempts pool: photo-first "
-            f"({len(photo_items)} photos, {len(video_items)} videos, "
-            f"pool_size={len(attempts_pool)}, total_fresh={len(fresh_items)})"
-        )
+    random.shuffle(fresh_items)
+    attempts_pool = fresh_items[:MAX_ATTEMPTS]
+    logger.info(f"Attempts pool: {media_type}, {len(attempts_pool)} of {len(fresh_items)} from {source}")
 
     for attempt, item in enumerate(attempts_pool, start=1):
         logger.info(f"Attempt {attempt}/{len(attempts_pool)} with item {item.get('id')}")
@@ -1177,9 +1155,12 @@ async def main():
             or _is_gif(item["url"])
         )
         is_video = (
-            (download_content_type.startswith("video/") or item_mime.startswith("video/") or _is_video(item["url"]))
+            (download_content_type.startswith("video/") or _is_video_item(item))
             and not is_gif
         )
+        if (is_video or is_gif) != (media_type == "video"):
+            logger.info(f"Skipping {item['id']}: downloaded media does not match {media_type}")
+            continue
 
         # Конвертируем GIF → MP4 для совместимости с Telegram
         if is_gif:
@@ -1404,21 +1385,14 @@ async def main():
     logger.info(f"Caption preview: {caption[:100]}")
 
     try:
-        paid_post = _reserve_daily_paid_post(target_chat_id)
+        paid_post = is_video and paid_day == _get_stats_day_key() and save_all_state({
+            DAILY_PAID_POST_FILE: {"day": paid_day},
+        })
         if paid_post:
             logger.info(f"Sending paid post for {DAILY_PAID_POST_STARS} Stars")
-            if is_video:
-                video_io = BytesIO(_shared_strip_video_metadata(data))
-                video_io.name = "video.mp4"
-                media = [telegram.InputPaidMediaVideo(media=video_io, supports_streaming=True)]
-            else:
-                media = []
-                paid_entries = image_pack if use_image_pack else image_pack[:1]
-                for index, entry in enumerate(paid_entries, start=1):
-                    photo_data = _apply_watermark_for_image_bytes(entry["data"], entry["item"]["url"])
-                    photo_io = BytesIO(_fit_photo_size_for_telegram(photo_data))
-                    photo_io.name = f"image_{index}.jpg"
-                    media.append(telegram.InputPaidMediaPhoto(media=photo_io))
+            video_io = BytesIO(_shared_strip_video_metadata(data))
+            video_io.name = "video.mp4"
+            media = [telegram.InputPaidMediaVideo(media=video_io, supports_streaming=True)]
 
             # Не повторяем отправку при неопределённом результате запроса.
             await bot.send_paid_media(

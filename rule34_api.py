@@ -112,7 +112,7 @@ def fetch_rule34(tags: str = None, limit: int = 100, content_type: str = "ai", m
             animated_tags = [t for t in AI_TAG_SETS if "animated" in t.lower()]
             tags = random.choice(animated_tags) if animated_tags else random.choice(AI_TAG_SETS)
         else:
-            tags = random.choice(AI_TAG_SETS)
+            tags = random.choice(_filter_tags_by_media_type(AI_TAG_SETS, media_type))
     
     # Добавляем rating:explicit если нет
     if "rating:explicit" not in tags:

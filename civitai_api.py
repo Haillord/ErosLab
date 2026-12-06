@@ -238,6 +238,7 @@ def _process_civitai_items(items: list[dict]) -> list[dict]:
                 "rating":    nsfw_level,
                 "post_id":   item.get("postId"),
                 "mime":      (item.get("mimeType") or "").lower(),
+                "media_type": item.get("type"),
                 "createdAt": item.get("createdAt"),
                 "source":    "civitai",
                 "prompt":    _extract_civitai_prompt(item),
@@ -261,7 +262,7 @@ def get_civitai_browsing_level() -> int:
         return 28
 
 
-def fetch_civitai(max_pages: int = 5):
+def fetch_civitai(max_pages: int = 5, *, media_type: str | None = None):
     """
     Собирает топ-контент с CivitAI.
 
@@ -273,15 +274,17 @@ def fetch_civitai(max_pages: int = 5):
     browsing_level = get_civitai_browsing_level()
     nsfw_param = {} if browsing_level <= 8 else {"nsfw": "X"}
 
+    base = {"browsingLevel": browsing_level, **nsfw_param}
+    most_reactions = {**base, "sort": "Most Reactions"}
     variations = [
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Most Reactions", "period": "Day", "mediaType": "video"},
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Most Reactions", "period": "Week", "mediaType": "video"},
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Most Reactions", "period": "Month", "mediaType": "video"},
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Most Reactions", "period": "Day"},
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Most Reactions", "period": "Week"},
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Most Reactions", "period": "Month"},
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Most Reactions"},
+        {**most_reactions, "period": period, "type": media_type or "video"}
+        for period in ("Day", "Week", "Month")
     ]
+    if media_type:
+        variations.append({**most_reactions, "type": media_type})
+    else:
+        variations.extend({**most_reactions, "period": period} for period in ("Day", "Week", "Month"))
+        variations.append(most_reactions)
 
     headers = {}
     if "CIVITAI_API_KEY" in os.environ:
@@ -308,12 +311,12 @@ def fetch_civitai(max_pages: int = 5):
         return all_collected
 
     logger.info("CivitAI Most Reactions: no suitable items, falling back to Newest")
-    newest_variations = [
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Newest", "mediaType": "video"},
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Newest"},
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Newest", "period": "Week"},
-        {"browsingLevel": browsing_level, **nsfw_param, "sort": "Newest", "period": "Month"},
-    ]
+    newest = {**base, "sort": "Newest"}
+    if media_type:
+        newest["type"] = media_type
+    newest_variations = [newest, {**newest, "period": "Week"}, {**newest, "period": "Month"}]
+    if not media_type:
+        newest_variations.insert(0, {**newest, "type": "video"})
 
     for base_params in newest_variations:
         items = _fetch_civitai_variation(base_params, headers, seen_ids)
