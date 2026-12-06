@@ -1,0 +1,41 @@
+name: ErosLab Games
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to Telegram instead of logging a preview
+        type: boolean
+        default: false
+
+concurrency:
+  group: eroslab-games
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  game-post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Prepare or publish a game post
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          GIST_ID: ${{ secrets.GIST_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_GAMES_CHANNEL_ID: ${{ secrets.TELEGRAM_GAMES_CHANNEL_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          AI_PROVIDER: groq
+          GROQ_MODEL: qwen/qwen3.8-27b
+          GAMES_FEED_URL: ${{ vars.GAMES_FEED_URL }}
+          GAMES_PUBLISH: ${{ inputs.publish }}
+        run: python games_bot.py
