@@ -1373,7 +1373,7 @@ async def main():
         prompt_hint=item.get("prompt"),
         source_hashtag=SOURCE_HASHTAGS.get(item.get("source")),
         common_hashtags=COMMON_HASHTAGS,
-        max_hashtags=6,
+        max_hashtags=12,
     )
 
     if random.randrange(5) == 0:
