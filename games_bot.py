@@ -4,6 +4,9 @@ import asyncio
 import json
 import logging
 import os
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html import escape
 from io import BytesIO
 from itertools import islice
@@ -23,6 +26,7 @@ DEFAULT_FEED_URL = "https://itch.io/games/newest/fresh/genre-visual-novel.xml"
 HISTORY_FILE = "posted_games.json"
 MAX_CANDIDATES = 12
 MAX_SCREENSHOTS = 3
+MAX_FEED_RETRY_WAIT = 30
 
 
 def _is_https_host(url, domains):
@@ -40,6 +44,24 @@ def _compact(text, limit):
 
 def _feed_games(session, feed_url):
     response = session.get(feed_url, timeout=15)
+    if response.status_code == 429:
+        retry_after = response.headers.get("Retry-After", "").strip()
+        delay = 10
+        if retry_after.isascii() and retry_after.isdecimal():
+            delay = int((retry_after.lstrip("0") or "0")[:10])
+        elif retry_after:
+            try:
+                retry_time = parsedate_to_datetime(retry_after)
+                delay = (retry_time - datetime.now(timezone.utc)).total_seconds()
+            except (ValueError, TypeError, OverflowError):
+                pass
+        if delay <= MAX_FEED_RETRY_WAIT:
+            delay = max(1, delay)
+            logger.info("itch.io RSS returned HTTP 429; retrying once after %.0f seconds", delay)
+            time.sleep(delay)
+            response = session.get(feed_url, timeout=15)
+        else:
+            logger.info("itch.io RSS requested a longer wait; deferring to a later run")
     response.raise_for_status()
     for item in ElementTree.fromstring(response.content).findall("./channel/item"):
         url = (item.findtext("link") or "").strip()
@@ -152,6 +174,10 @@ def _download_photos(session, urls):
                         upload.name = "screenshot.jpg"
                         upload.seek(0)
                         photos.append(upload)
+        except requests.HTTPError as error:
+            if error.response.status_code == 429:
+                raise
+            logger.warning("Skipping unavailable screenshot (HTTP %s)", error.response.status_code)
         except (requests.RequestException, OSError, Image.DecompressionBombError):
             logger.warning("Skipping unavailable screenshot")
     return photos
@@ -182,19 +208,27 @@ async def main():
         raise ValueError("The game post history is not a list")
 
     with requests.Session() as session:
-        candidates = ((url, title, description) for url, title, description in _feed_games(session, feed_url)
-                      if url not in history)
-        for url, title, description in islice(candidates, MAX_CANDIDATES):
-            try:
-                game = _read_game(session, url, title, description)
-            except requests.RequestException:
-                logger.warning("Skipping unavailable game page")
-                continue
-            photos = _download_photos(session, game["images"])
-            if game["title"] and photos:
-                break
-        else:
-            logger.info("No suitable game among the first %s candidates", MAX_CANDIDATES)
+        try:
+            candidates = ((url, title, description) for url, title, description in _feed_games(session, feed_url)
+                          if url not in history)
+            for url, title, description in islice(candidates, MAX_CANDIDATES):
+                try:
+                    game = _read_game(session, url, title, description)
+                except requests.RequestException as error:
+                    if error.response is not None and error.response.status_code == 429:
+                        raise
+                    logger.warning("Skipping unavailable game page")
+                    continue
+                photos = _download_photos(session, game["images"])
+                if game["title"] and photos:
+                    break
+            else:
+                logger.info("No suitable game among the first %s candidates", MAX_CANDIDATES)
+                return
+        except requests.HTTPError as error:
+            if error.response.status_code != 429:
+                raise
+            logger.warning("Game post skipped: itch.io rate limit (HTTP 429); try a later run")
             return
 
     caption = _format_caption(game)
