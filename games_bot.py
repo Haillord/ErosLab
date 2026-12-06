@@ -215,10 +215,8 @@ def _format_caption(game):
     if game["platforms"]:
         platforms = _compact(", ".join(game["platforms"]), 100)
         sections.append(f"<b>Платформы</b> · {escape(platforms)}")
-    links = [f'<a href="{escape(game["url"])}">Страница игры</a>']
     if game["trailer"]:
-        links.append(f'<a href="{escape(game["trailer"])}">Трейлер</a>')
-    sections.append(" · ".join(links))
+        sections.append(f'<a href="{escape(game["trailer"])}">Трейлер</a>')
     sections.append(_format_hashtags(game["tags"]))
     sections.append(CHANNEL_LINKS)
     return "\n\n".join(sections)

@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 CHANNEL_LINKS = "\n".join((
     '<a href="https://t.me/eroslabgames">🎮 ErosLab Games 18+</a>',
-    '<a href="https://t.me/eroslaab">🖼️ ErosLab Wallpaper</a>',
+    '<a href="https://t.me/eroslaab">🌌 ErosLab Wallpaper</a>',
     '<a href="https://t.me/eroslabai">🔥 ErosLabAI 18+</a>',
 ))
 
