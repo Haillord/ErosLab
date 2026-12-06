@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -28,6 +29,8 @@ MAX_CANDIDATES = 12
 MAX_SCREENSHOTS = 3
 MAX_FEED_RETRY_WAIT = 30
 ADULT_GAME_TAGS = {"adult", "adult-content", "erotic", "nsfw", "18-plus"}
+COMMON_GAME_HASHTAGS = ("ErosLabGames", "IndieGames", "Игры", "18Plus")
+MAX_SOURCE_HASHTAGS = 4
 
 
 def _is_https_host(url, domains):
@@ -89,7 +92,7 @@ def _read_game(session, url, title, feed_description):
         description = BeautifulSoup(feed_description, "html.parser").get_text(" ")
 
     platforms = []
-    adult_tags = set()
+    tags = []
     for row in page.select(".game_info_panel_widget tr"):
         cells = row.find_all("td", recursive=False)
         if len(cells) < 2:
@@ -102,8 +105,8 @@ def _read_game(session, url, title, feed_description):
             for link in links:
                 path = urlsplit(link.get("href", "")).path.rstrip("/")
                 tag = path.rsplit("/tag-", 1)[-1] if "/tag-" in path else ""
-                if tag in ADULT_GAME_TAGS:
-                    adult_tags.add(tag)
+                if tag and tag not in tags:
+                    tags.append(tag)
 
     images = []
     for node in page.select("meta[property='og:image']") + page.select(".screenshot_list img"):
@@ -128,11 +131,36 @@ def _read_game(session, url, title, feed_description):
             trailer_url = trailer
             break
 
+    video_url = None
+    for node in page.select("video[src], video source[src], meta[property='og:video:secure_url'], meta[property='og:video']"):
+        candidate = urljoin(url, node.get("src") or node.get("content") or "")
+        if _is_https_host(candidate, ("itch.io", "itch.zone")) and urlsplit(candidate).path.lower().endswith(".mp4"):
+            video_url = candidate
+            break
+
     return {
         "url": url, "title": _compact(title, 100), "description": _compact(description, 1000),
-        "platforms": platforms, "images": images[:MAX_SCREENSHOTS + 1], "trailer": trailer_url,
-        "adult_tags": sorted(adult_tags),
+        "platforms": platforms, "images": images[:MAX_SCREENSHOTS + 1],
+        "trailer": trailer_url or video_url, "video": video_url,
+        "adult_tags": sorted(ADULT_GAME_TAGS.intersection(tags)), "tags": tags,
     }
+
+
+def _format_hashtags(source_tags):
+    hashtags = list(COMMON_GAME_HASHTAGS)
+    seen = {tag.casefold() for tag in hashtags}
+    for source_tag in source_tags:
+        if source_tag in ADULT_GAME_TAGS:
+            continue
+        tag = "".join(word.capitalize() for word in re.findall(r"[^\W_]+", source_tag))
+        key = tag.casefold()
+        if not 2 <= len(tag) <= 32 or not any(char.isalpha() for char in tag) or key in seen:
+            continue
+        hashtags.append(tag)
+        seen.add(key)
+        if len(hashtags) == len(COMMON_GAME_HASHTAGS) + MAX_SOURCE_HASHTAGS:
+            break
+    return " ".join(f"#{tag}" for tag in hashtags)
 
 
 def _format_caption(game):
@@ -166,22 +194,48 @@ def _format_caption(game):
     if game["trailer"]:
         links.append(f'<a href="{escape(game["trailer"])}">Трейлер</a>')
     sections.append(" · ".join(links))
-    sections.append("#ErosLabGames #IndieGames #Игры #18Plus")
+    sections.append(_format_hashtags(game["tags"]))
     return "\n\n".join(sections)
 
 
-def _download_photo(session, url):
+def _download_media(session, url, allowed_types, max_bytes):
     with session.get(url, timeout=15, stream=True) as response:
         response.raise_for_status()
-        if response.headers.get("Content-Type", "").split(";")[0] not in {
-            "image/jpeg", "image/png", "image/webp",
-        }:
+        if response.headers.get("Content-Type", "").split(";")[0].strip().lower() not in allowed_types:
             return None
-        photo = BytesIO()
+        data = BytesIO()
         for chunk in response.iter_content(chunk_size=65536):
-            if photo.tell() + len(chunk) > 20_000_000:
+            if data.tell() + len(chunk) > max_bytes:
                 return None
-            photo.write(chunk)
+            data.write(chunk)
+    if not data.tell():
+        return None
+    data.seek(0)
+    return data
+
+
+def _download_video(session, url):
+    if not url:
+        return None
+    try:
+        video = _download_media(session, url, {"video/mp4", "application/octet-stream"}, 49_000_000)
+    except requests.RequestException as error:
+        if error.response is not None and error.response.status_code == 429:
+            raise
+        logger.warning("Game trailer download failed; using photos")
+        return None
+    if video is None or video.read(8)[4:] != b"ftyp":
+        logger.warning("Game trailer is not a usable MP4 within the upload limit; using photos")
+        return None
+    video.name = "trailer.mp4"
+    video.seek(0)
+    return video
+
+
+def _download_photo(session, url):
+    photo = _download_media(session, url, {"image/jpeg", "image/png", "image/webp"}, 20_000_000)
+    if photo is None:
+        return None
 
     with Image.open(photo) as image:
         if max(image.size) > 20 * min(image.size):
@@ -215,16 +269,20 @@ def _download_photos(session, image_choices):
     return photos
 
 
-async def _publish(bot, channel_id, caption, photos):
-    from telegram import InputMediaPhoto
+async def _publish(bot, channel_id, caption, photos, video=None):
+    from telegram import InputMediaPhoto, InputMediaVideo
 
-    if len(photos) < 2:
+    if video is not None and not photos:
+        await bot.send_video(chat_id=channel_id, video=video, caption=caption, parse_mode="HTML", write_timeout=60)
+        return
+    if video is None and len(photos) == 1:
         await bot.send_photo(chat_id=channel_id, photo=photos[0], caption=caption, parse_mode="HTML")
         return
 
-    album = [InputMediaPhoto(media=photos[0], caption=caption, parse_mode="HTML")]
-    album.extend(InputMediaPhoto(media=photo) for photo in photos[1:])
-    await bot.send_media_group(chat_id=channel_id, media=album)
+    album = [InputMediaPhoto(media=photo) for photo in photos]
+    if video is not None:
+        album.insert(0, InputMediaVideo(media=video))
+    await bot.send_media_group(chat_id=channel_id, media=album, caption=caption, parse_mode="HTML", write_timeout=60)
 
 
 async def main():
@@ -268,8 +326,10 @@ async def main():
                 if not game["adult_tags"]:
                     logger.info("Skipping game without an adult tag: %s", url)
                     continue
-                photos = _download_photos(session, game["images"])
-                if game["title"] and photos:
+                video = _download_video(session, game["video"])
+                image_choices = game["images"][1:] if video is not None else game["images"]
+                photos = _download_photos(session, image_choices)
+                if game["title"] and (photos or video is not None):
                     break
             else:
                 logger.info("No unpublished game with a verified adult tag and available media")
@@ -282,7 +342,7 @@ async def main():
 
     caption = _format_caption(game)
     if not publish:
-        logger.info("Preview (%s images):\n%s", len(photos), caption)
+        logger.info("Preview (%s images, %s video):\n%s", len(photos), int(video is not None), caption)
         return
 
     from telegram import Bot
@@ -293,13 +353,13 @@ async def main():
         if not save_all_state({HISTORY_FILE: (history + [game["url"]])[-1000:]}):
             raise RuntimeError("Could not reserve the game in Gist")
         try:
-            await _publish(bot, target_chat, caption, photos)
+            await _publish(bot, target_chat, caption, photos, video)
         except (BadRequest, Forbidden):
             # Telegram confirmed that it rejected the post, so it is safe to retry later.
             if not save_all_state({HISTORY_FILE: history}):
                 logger.error("Could not release the rejected game post reservation")
             raise
-    logger.info("Published game: %s (%s images)", game["url"], len(photos))
+    logger.info("Published game: %s (%s images, %s video)", game["url"], len(photos), int(video is not None))
 
 
 if __name__ == "__main__":
