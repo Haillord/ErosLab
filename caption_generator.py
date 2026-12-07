@@ -741,6 +741,7 @@ def _extract_visual_hint(
     image_url=None,
     secondary_image_data=None,
     secondary_image_url=None,
+    video_frame_count=0,
 ):
     def _is_non_informative(value):
         if not value:
@@ -760,6 +761,13 @@ def _extract_visual_hint(
         "Describe the image briefly: composition, pose, mood, setting. "
         "Max 15 words. Return only the description, nothing else."
     )
+    if video_frame_count > 1:
+        prompt = (
+            f"The image contains {video_frame_count} frames from one video, in time order from left to right. "
+            "Describe the scene and any visible change between frames in at most 25 words. "
+            "If nothing changes, describe the most distinctive visible detail. "
+            "Do not infer what happens between frames. Return only the description."
+        )
     system = (
         "You are an image description assistant for an art content platform. "
         "Always respond with a short factual description of what you see. "
@@ -799,6 +807,7 @@ def _generate_ai_body(
     image_url=None,
     secondary_image_data=None,
     secondary_image_url=None,
+    video_frame_count=0,
 ):
     if not ENABLE_AI_CAPTION:
         return None
@@ -811,6 +820,7 @@ def _generate_ai_body(
         image_url=image_url,
         secondary_image_data=secondary_image_data,
         secondary_image_url=secondary_image_url,
+        video_frame_count=video_frame_count,
     )
 
     if not visual_hint:
@@ -840,7 +850,8 @@ def _generate_ai_body(
     ]
 
     if visual_hint:
-        prompt_parts.append(f"По картинке: {visual_hint}")
+        visual_label = "По кадрам видео" if video_frame_count > 1 else "По картинке"
+        prompt_parts.append(f"{visual_label}: {visual_hint}")
 
     prompt_parts.append(f"Только подпись, не больше {AI_BODY_MAX_CHARS} символов и 20 слов.")
 
@@ -919,7 +930,7 @@ def generate_caption(tags, rating, likes, image_data=None, image_url=None,
                      secondary_image_data=None, secondary_image_url=None,
                      content_type="ai", width=None, height=None,
                      file_size=None, date=None, prompt_hint=None, source_hashtag=None,
-                     common_hashtags=(), max_hashtags=MAX_HASHTAGS):
+                     common_hashtags=(), max_hashtags=MAX_HASHTAGS, video_frame_count=0):
     """Builds caption with hashtags, AI body and optional prompt block."""
 
     safe_tags = _clean_caption_tags(_safe_tags(tags))
@@ -934,6 +945,7 @@ def generate_caption(tags, rating, likes, image_data=None, image_url=None,
         image_url=image_url,
         secondary_image_data=secondary_image_data,
         secondary_image_url=secondary_image_url,
+        video_frame_count=video_frame_count,
     )
 
     selected_hashtags = list(common_hashtags)

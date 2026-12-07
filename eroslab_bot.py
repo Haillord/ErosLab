@@ -644,45 +644,54 @@ def convert_gif_to_mp4(gif_data: bytes) -> bytes | None:
             os.unlink(tmp_out)
 
 
-def get_video_thumbnail(data: bytes, seek_sec: float = 2.0) -> bytes:
-    """Извлекает кадр видео как JPEG bytes для vision."""
+def get_video_vision_image(data: bytes, duration: float) -> tuple[bytes | None, int]:
+    """Собирает кадры с 10%, 50% и 90% видео слева направо в один JPEG."""
     tmp_in = None
-    tmp_out = None
     try:
         with tempfile.NamedTemporaryFile(suffix='.mp4', delete=False) as tmp:
-            tmp.write(data)
             tmp_in = tmp.name
+            tmp.write(data)
 
-        tmp_out = tmp_in + "_thumb.jpg"
-        seek_value = max(0.0, float(seek_sec))
+        frames = []
+        timestamps = []
+        for fraction in (0.10, 0.50, 0.90):
+            timestamp = f"{duration * fraction:.3f}"
+            cmd = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", timestamp, "-i", tmp_in,
+                "-map", "0:v:0", "-frames:v", "1",
+                "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
+                "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1",
+            ]
+            try:
+                result = subprocess.run(cmd, capture_output=True, timeout=10)
+                if result.returncode != 0 or not result.stdout:
+                    logger.warning("Video frame unavailable at %ss", timestamp)
+                    continue
+                with Image.open(BytesIO(result.stdout)) as frame:
+                    frames.append(frame.convert("RGB"))
+                timestamps.append(timestamp)
+            except (subprocess.TimeoutExpired, OSError) as error:
+                logger.warning("Video frame extraction failed at %ss: %s", timestamp, type(error).__name__)
 
-        cmd = [
-            'ffmpeg', '-y', '-i', tmp_in,
-            '-ss', str(seek_value), '-vframes', '1',
-            '-vf', 'scale=512:-1',
-            '-q:v', '3',
-            tmp_out
-        ]
-        result = subprocess.run(cmd, capture_output=True, timeout=10)
+        if not frames:
+            return None, 0
 
-        if result.returncode != 0:
-            logger.warning("ffmpeg thumbnail extraction failed")
-            return None
+        image = Image.new("RGB", (sum(frame.width for frame in frames), max(frame.height for frame in frames)))
+        offset = 0
+        for frame in frames:
+            image.paste(frame, (offset, 0))
+            offset += frame.width
 
-        with open(tmp_out, 'rb') as f:
-            thumb_data = f.read()
-
-        logger.info(f"Thumbnail extracted at {seek_value:.1f}s: {len(thumb_data)} bytes")
-        return thumb_data
-
-    except Exception as e:
-        logger.error(f"Thumbnail error: {e}")
-        return None
+        output = BytesIO()
+        image.save(output, format="JPEG", quality=88)
+        logger.info("Video frames for vision: %s/3, timestamps=%ss", len(frames), ", ".join(timestamps))
+        return output.getvalue(), len(frames)
+    except OSError as error:
+        logger.warning("Could not prepare video frames for vision: %s", type(error).__name__)
+        return None, 0
     finally:
         if tmp_in and os.path.exists(tmp_in):
             os.unlink(tmp_in)
-        if tmp_out and os.path.exists(tmp_out):
-            os.unlink(tmp_out)
 
 
 # ==================== RETRY ДЛЯ TELEGRAM ====================
@@ -1294,11 +1303,9 @@ async def main():
         )
 
     caption_image_data = None
+    video_frame_count = 0
     if is_video and data:
-        thumb = get_video_thumbnail(data, seek_sec=2.0)
-        if thumb:
-            caption_image_data = thumb
-            logger.info(f"Video thumbnail extracted for vision: {len(thumb)} bytes")
+        caption_image_data, video_frame_count = get_video_vision_image(data, meta["duration"])
 
     bot = Bot(token=TELEGRAM_BOT_TOKEN)
     content_type = detect_content_type_by_tags(item)
@@ -1330,7 +1337,7 @@ async def main():
         likes=caption_likes,
         image_data=caption_image_data,
         image_url=item["url"] if not is_video else None,
-        secondary_image_data=None,
+        video_frame_count=video_frame_count,
         content_type=content_type,
         width=caption_width,
         height=caption_height,
