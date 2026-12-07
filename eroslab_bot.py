@@ -55,6 +55,7 @@ CIVITAI_API_KEY     = os.environ.get("CIVITAI_API_KEY", "")
 
 SUPPORT_LINK = '<a href="https://boosty.to/eroslabai/donate">❤️ <b>Support ErosLab</b></a>'
 SOURCE_HASHTAGS = {"civitai": "CivitAI", "rule34": "Rule34", "rule34gen": "Rule34Gen"}
+SOURCE_ORDER = ("civitai", "rule34", "rule34gen")
 COMMON_HASHTAGS = ("DigitalArt", "Арт", "18Plus")
 WATERMARK_IMAGE_TEXT = os.environ.get("WATERMARK_IMAGE_TEXT", "@eroslaab")
 WATERMARK_IMAGE_OPACITY = float(os.environ.get("WATERMARK_IMAGE_OPACITY", "0.3"))
@@ -190,14 +191,18 @@ def get_next_content_type():
     """Всегда возвращает ai — 3D контент удалён."""
     return "ai"
 
-def get_next_media_type():
+def get_next_media_type(source_order):
     """Выбирает формат бесплатного поста."""
-    return "image" if random.random() < 0.15 else "video"
+    if source_order[0] == "rule34gen":
+        return "video"
+    # Rule34Gen публикует только видео. Долю фото распределяем между остальными ходами.
+    photo_chance = 0.15 * 3 / 2 if "rule34gen" in source_order else 0.15
+    return "image" if random.random() < photo_chance else "video"
 
 def save_all():
     trimmed_ids    = list(posted_ids)[-MAX_HISTORY_SIZE:]
     trimmed_hashes = list(posted_hashes)[-MAX_HISTORY_SIZE:]
-    save_all_state({
+    return save_all_state({
         "posted_ids.json":    trimmed_ids,
         "posted_hashes.json": trimmed_hashes,
         "content_state.json": content_state,
@@ -798,39 +803,16 @@ def _select_item_from_fresh(source: str, fresh: list[dict]):
     return selected
 
 
-def _load_source_weights() -> dict:
-    """
-    Читает веса источников из ENV SOURCE_WEIGHTS (JSON).
-    """
-    import json
-    default = {
-        "civitai":  1,
-        "rule34":   1,
-    }
-    if ENABLE_RULE34GEN:
-        default["rule34gen"] = 1
-    raw = os.environ.get("SOURCE_WEIGHTS", "").strip()
-    if not raw:
-        return default
-    try:
-        loaded = json.loads(raw)
-        if isinstance(loaded, dict):
-            return {k: int(v) for k, v in loaded.items()}
-    except Exception:
-        logger.warning("SOURCE_WEIGHTS: невалидный JSON, используем дефолт")
-    return default
+def _next_source_order():
+    last_source = content_state.get("last_source")
+    start = SOURCE_ORDER.index(last_source) + 1 if last_source in SOURCE_ORDER else 0
+    order = SOURCE_ORDER[start:] + SOURCE_ORDER[:start]
+    return order if ENABLE_RULE34GEN else tuple(source for source in order if source != "rule34gen")
 
 
-async def fetch_candidates_once(media_type):
+async def fetch_candidates_once(media_type, source_order):
     """
-    Выбирает источник по взвешенной случайности и возвращает (source, fresh_items).
-
-    Логика:
-    - TEST_CIVITAI_ONLY=True → только CivitAI, без вариантов.
-    - Иначе: взвешенный выбор из доступных источников.
-    - Если выбранный источник вернул 0 результатов → автофоллбек по убыванию веса.
-    - Блэклист применяется здесь для всех источников кроме CivitAI
-      (у него фильтрация встроена внутри fetch_civitai()).
+    Возвращает первый источник по очереди, у которого есть свежие кандидаты.
     """
 
     matches_media = _is_photo_item if media_type == "image" else lambda item: not _is_photo_item(item)
@@ -877,27 +859,10 @@ async def fetch_candidates_once(media_type):
     if ENABLE_RULE34GEN and media_type == "video":
         available["rule34gen"] = _fetch_rule34gen_async
 
-    weights_cfg = _load_source_weights()
-    logger.info(f"Source weights: {weights_cfg}")
-
-    names   = [n for n in available if n in weights_cfg]
-    weights = [weights_cfg[n] for n in names]
-
-    if not names:
-        logger.error("Нет доступных источников!")
-        return "none", []
-
-    primary = random.choices(names, weights=weights, k=1)[0]
-    fallback_order = sorted(
-        [n for n in names if n != primary],
-        key=lambda n: weights_cfg.get(n, 0),
-        reverse=True,
-    )
-    chain = [primary] + fallback_order
-
-    for source in chain:
-        is_fallback = source != primary
-        logger.info(f"Source: {source}" + (" (fallback)" if is_fallback else ""))
+    chain = [source for source in source_order if source in available]
+    logger.info("Source order: %s", " → ".join(chain))
+    for index, source in enumerate(chain):
+        logger.info(f"Source: {source}" + (" (fallback)" if index else ""))
 
         try:
             items = await available[source]()
@@ -1095,9 +1060,10 @@ async def main():
     MAX_ATTEMPTS  = 10
 
     paid_day = _due_paid_post_day(target_chat_id)
-    media_type = "video" if paid_day or RULE34GEN_ONLY else get_next_media_type()
+    source_order = _next_source_order()
+    media_type = "video" if paid_day or RULE34GEN_ONLY else get_next_media_type(source_order)
     logger.info(f"Requested media type: {media_type} (paid_slot={bool(paid_day)})")
-    source, fresh_items = await fetch_candidates_once(media_type)
+    source, fresh_items = await fetch_candidates_once(media_type, source_order)
     if not fresh_items:
         logger.info("No more fresh posts available")
         run_metrics["skip_no_item"] += 1
@@ -1463,7 +1429,10 @@ async def main():
             if entry_item.get("id"):
                 posted_ids.add(entry_item["id"])
             posted_hashes.add(entry_hash)
-        save_all()
+        if not (RULE34GEN_ONLY or TEST_CIVITAI_ONLY):
+            content_state["last_source"] = source
+        if not save_all():
+            logger.warning("Could not save post history and source rotation")
         logger.info(
             f"Successfully posted: {item['id']}"
             + (f" (image pack size={len(image_pack)})" if use_image_pack else "")

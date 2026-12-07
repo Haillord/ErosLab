@@ -149,7 +149,8 @@ ErosLab/
 | `R34_USER_ID` / `R34_API_KEY` | Авторизация Rule34 | ✅ |
 | `R34V_PHPSESSID` / `R34V_KT_ACCTOKEN` | Авторизация Rule34Video | ⚡ опц. |
 | `RULE34_MIN_SCORE` | Мин. рейтинг для постов Rule34 (def: 10) | ⚡ опц. |
-| `SOURCE_WEIGHTS` | JSON весов: `{"civitai":35,"rule34":25}` | ⚡ опц. |
+| `ENABLE_RULE34GEN` | Добавляет Rule34Gen в очередь источников при значении `true` | ⚡ опц. |
+| `RULE34GEN_ONLY` | При значении `true` публикует видео только из Rule34Gen | ⚡ опц. |
 | `GROQ_API_KEY` | AI генерация подписей (Groq) | ⚡ опц. |
 | `OPENROUTER_API_KEY` | Vision модели для подписей | ⚡ опц. |
 | `GROQ_MODEL` | Модель Groq (def: `llama-3.3-70b-versatile`) | ⚡ опц. |
@@ -306,7 +307,8 @@ ErosLab/
 | `R34_USER_ID` / `R34_API_KEY` | Rule34 authorization | ✅ |
 | `R34V_PHPSESSID` / `R34V_KT_ACCTOKEN` | Rule34Video auth | ⚡ opt. |
 | `RULE34_MIN_SCORE` | Min score for Rule34 posts (def: 10) | ⚡ opt. |
-| `SOURCE_WEIGHTS` | JSON weights: `{"civitai":35,"rule34":25}` | ⚡ opt. |
+| `ENABLE_RULE34GEN` | Adds Rule34Gen to the source rotation when set to `true` | ⚡ opt. |
+| `RULE34GEN_ONLY` | Only publishes videos from Rule34Gen when set to `true` | ⚡ opt. |
 | `GROQ_API_KEY` | AI caption generation (Groq) | ⚡ opt. |
 | `OPENROUTER_API_KEY` | Vision models for captions | ⚡ opt. |
 | `GROQ_MODEL` | Groq model (def: `llama-3.3-70b-versatile`) | ⚡ opt. |

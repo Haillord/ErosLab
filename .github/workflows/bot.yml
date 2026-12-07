@@ -51,7 +51,7 @@ jobs:
       - name: Install fonts + fontconfig for drawtext filter
         run: sudo apt-get install -y fontconfig fonts-dejavu-core --no-install-recommends -qq
 
-      - name: Run ErosLab Bot (CivitAI)
+      - name: Run ErosLab Bot
         env:
           # ── Хранилище ──────────────────────────────────────────────────
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
