@@ -838,10 +838,13 @@ async def fetch_candidates_once(media_type):
 
     matches_media = _is_photo_item if media_type == "image" else lambda item: not _is_photo_item(item)
 
+    async def _fetch_rule34gen_async():
+        return await fetch_rule34gen(probe_video=get_video_metadata)
+
     # ── Режим отладки: только Rule34Gen ──────────────────────────────────
     if TEST_RULE34GEN_ONLY:
         logger.info("Source: Rule34Gen only (TEST_RULE34GEN_ONLY=True)")
-        items = await fetch_rule34gen()
+        items = await _fetch_rule34gen_async()
         if not items:
             logger.warning("TEST_RULE34GEN_ONLY=True и Rule34Gen ничего не вернул")
             return "rule34gen", []
@@ -872,7 +875,7 @@ async def fetch_candidates_once(media_type):
         "rule34":      _fetch_rule34_async,
     }
     if ENABLE_RULE34GEN and media_type == "video":
-        available["rule34gen"] = fetch_rule34gen
+        available["rule34gen"] = _fetch_rule34gen_async
 
     weights_cfg = _load_source_weights()
     logger.info(f"Source weights: {weights_cfg}")
@@ -1109,7 +1112,6 @@ async def main():
         logger.info(f"Attempt {attempt}/{len(attempts_pool)} with item {item.get('id')}")
 
         try:
-            logger.info(f"Downloading: {item['url']}")
             if item.get("source") == "rule34gen":
                 # Используем предзагруженные данные из Playwright, если есть
                 preloaded = item.get("data")
@@ -1123,6 +1125,7 @@ async def main():
                         raise Exception("r34gen download failed")
                     logger.info(f"Downloaded via requests: {len(data)} bytes")
             else:
+                logger.info(f"Downloading: {item['url']}")
                 r = requests.get(item["url"], timeout=60)
                 r.raise_for_status()
                 data = r.content

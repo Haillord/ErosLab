@@ -14,6 +14,7 @@ import random
 import re
 import time
 from typing import Optional
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -41,6 +42,7 @@ HEADERS = {
 
 # Минимальный score
 R34G_MIN_SCORE = int(os.getenv("R34G_MIN_SCORE", "0"))
+MIN_VIDEO_SHORT_EDGE = 480
 
 # Куки авторизации из ENV (если есть аккаунт)
 R34G_PHPSESSID    = os.getenv("R34G_PHPSESSID", "")
@@ -191,16 +193,24 @@ def _clean_tags(raw: list[str], title: str = "") -> list[str]:
     return result[:20]
 
 
-async def _try_download_quality(
-    context, page, entry: dict, qualities: list[str]
-) -> tuple[str, bytes] | None:
-    """
-    Пытается скачать видео в указанных качествах через download-ссылки на странице.
-    Возвращает (url, data) для первого успешно загруженного качества.
-    """
-    logger.info(f"r34gen: ищем download-ссылки для {entry['id']}")
+def _quality_hint(url: str, label: str = "") -> int:
+    filename = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+    hints = re.findall(r"(?<![a-z0-9])(2160|1440|1080|720|480|360|240)p?(?=\b|_)",
+                       f"{filename} {label}", re.IGNORECASE)
+    return max(map(int, hints), default=0)
 
-    # Собираем все ссылки на .mp4 на странице
+
+def _has_required_resolution(data, probe_video, video_id):
+    metadata = probe_video(data)
+    width = metadata.get("width") or 0
+    height = metadata.get("height") or 0
+    accepted = min(width, height) >= MIN_VIDEO_SHORT_EDGE
+    logger.info("r34gen: %s resolution=%sx%s min_short_edge=%s accepted=%s",
+                video_id, width, height, MIN_VIDEO_SHORT_EDGE, accepted)
+    return accepted
+
+
+async def _try_download_quality(context, page, entry, probe_video) -> tuple[str, bytes] | None:
     mp4_links = await page.evaluate("""
         () => {
             const links = [];
@@ -209,7 +219,7 @@ async def _try_download_quality(
                 if (href) links.push({ url: href, text: (a.textContent || '').trim().toLowerCase() });
             });
             // Также ищем source/iframe с mp4
-            document.querySelectorAll('source[src*=".mp4"], iframe[src*=".mp4"]').forEach(el => {
+            document.querySelectorAll('video[src], video source[src], iframe[src*=".mp4"]').forEach(el => {
                 const src = el.src || el.getAttribute('src') || '';
                 if (src) links.push({ url: src, text: '' });
             });
@@ -218,58 +228,58 @@ async def _try_download_quality(
     """)
     logger.info(f"r34gen: найдено {len(mp4_links)} mp4-ссылок")
 
-    if not mp4_links:
-        return None
-
-    # Сортируем ссылки по приоритету качества (сначала 1080p)
-    quality_order = {"1080": 4, "720": 3, "480": 2, "360": 1}
-    def _quality_priority(link: dict) -> int:
-        url = link["url"].lower()
-        text = link["text"].lower()
-        for q_name, priority in quality_order.items():
-            if q_name in url or q_name in text:
-                return priority
-        return 0
-
-    mp4_links.sort(key=_quality_priority, reverse=True)
-
-    # Пробуем загрузить каждую ссылку, пока не получим >100KB
+    candidates = {}
     for link in mp4_links:
-        url = link["url"]
-        if not url.startswith("http"):
-            if url.startswith("//"):
-                url = "https:" + url
-            elif url.startswith("/"):
-                url = BASE_URL + url
-            else:
-                continue
+        url = urljoin(entry["page_url"], link["url"])
+        if urlsplit(url).scheme not in {"https", "http"}:
+            continue
+        candidates[url] = max(candidates.get(url, 0), _quality_hint(url, link["text"]))
 
-        logger.info(f"r34gen: пробуем загрузить: {url[:100]}")
+    for url, quality in sorted(candidates.items(), key=lambda candidate: candidate[1], reverse=True):
+        if 0 < quality < MIN_VIDEO_SHORT_EDGE:
+            logger.info("r34gen: %s skipping link marked %sp", entry["id"], quality)
+            continue
         try:
             resp = await context.request.fetch(
                 url,
-                headers={
-                    "Referer": entry["page_url"],
-                    "User-Agent": HEADERS["User-Agent"],
-                }
+                headers={"Referer": entry["page_url"], "User-Agent": HEADERS["User-Agent"]},
+                timeout=20_000,
             )
-            if resp.ok:
+            if resp.status == 200:
                 body = await resp.body()
-                if len(body) > 100_000:
-                    logger.info(f"r34gen: ✅ загружено {len(body)} байт: {url[:80]}")
+                if body and _has_required_resolution(body, probe_video, entry["id"]):
                     return url, body
-                else:
-                    logger.info(f"r34gen: слишком мало байт ({len(body)}), скип")
-        except Exception as e:
-            logger.info(f"r34gen: ошибка загрузки {url[:60]}: {e}")
+            else:
+                logger.info("r34gen: %s download HTTP %s", entry["id"], resp.status)
+        except Exception as error:
+            logger.info("r34gen: %s download error: %s", entry["id"], type(error).__name__)
+    return None
 
-    logger.info(f"r34gen: ни одна mp4-ссылка не дала >100KB")
+
+async def _select_video(context, page, entry, probe_video, mp4_bodies):
+    await page.wait_for_timeout(5000)
+    selected = await _try_download_quality(context, page, entry, probe_video)
+    if selected is not None:
+        return selected
+
+    thumb = await page.query_selector("a.th, a.js-open-popup")
+    if thumb:
+        await thumb.click()
+        await page.wait_for_timeout(4000)
+        selected = await _try_download_quality(context, page, entry, probe_video)
+        if selected is not None:
+            return selected
+
+    for url in sorted(mp4_bodies, key=_quality_hint, reverse=True):
+        data = mp4_bodies[url]
+        if _has_required_resolution(data, probe_video, entry["id"]):
+            return url, data
     return None
 
 
 # ── Детали видео через Playwright ─────────────────────────────────────────────
 
-async def _fetch_video_details_playwright(entries: list[dict]) -> list[dict]:
+async def _fetch_video_details_playwright(entries: list[dict], probe_video) -> list[dict]:
     try:
         from playwright.async_api import async_playwright
     except ImportError:
@@ -312,72 +322,24 @@ async def _fetch_video_details_playwright(entries: list[dict]) -> list[dict]:
             async def capture_mp4(route, request, _bodies=mp4_bodies):
                 response = await route.fetch()
                 try:
-                    body = await response.body()
-                    if len(body) > 1000:
-                        _bodies[request.url] = body
-                        logger.info(f"r34gen: route захватил {len(body)} байт: {request.url[:80]}")
-                except Exception as e:
-                    logger.debug(f"r34gen: route body failed: {e}")
+                    content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                    if response.status == 200 and content_type in {"video/mp4", "application/octet-stream"}:
+                        _bodies[request.url] = await response.body()
+                except Exception as error:
+                    logger.debug("r34gen: route body failed: %s", type(error).__name__)
                 await route.fulfill(response=response)
 
             await page.route("**/get_file/**", capture_mp4)
 
             try:
                 await page.goto(entry["page_url"], timeout=25_000, wait_until="domcontentloaded")
+                selected = await _select_video(context, page, entry, probe_video, mp4_bodies)
 
-                # Читаем src из video тега — там нормальный URL с _360.mp4/?v-acctoken=...
-                video_src = await page.evaluate("""
-                    () => {
-                        const v = document.querySelector('video source, video');
-                        return v ? (v.src || v.getAttribute('src')) : null;
-                    }
-                """)
-                logger.info(f"r34gen: video src из DOM: {video_src}")
-
-                # Инициализируем переменные
-                best_url = video_src
-                best_data = None
-
-                # Пробуем получить лучшее качество через download-ссылки на странице
-                if video_src and not any(q in video_src for q in ['_720p', '_1080p', '_480p']):
-                    higher = await _try_download_quality(context, page, entry, ["1080p", "720p", "480p"])
-                    if higher:
-                        best_url, best_data = higher
-                        logger.info(f"r34gen: ✅ получено качество выше 360p")
-                    else:
-                        logger.info(f"r34gen: качество не выше 360p, используем 360p")
-                        # Не пропускаем видео, используем 360p
-                elif video_src:
-                    # Если в URL уже есть 720p/1080p/480p — используем как есть
-                    logger.info(f"r34gen: video_src уже с хорошим качеством, используем DOM src")
-
-                await page.wait_for_timeout(5000)
-
-                # Если данные не загружены через download link, пробуем через route (попап/клик)
-                if not best_data:
-                    if not mp4_bodies:
-                        thumb = await page.query_selector("a.th, a.js-open-popup")
-                        if thumb:
-                            await thumb.click()
-                            await page.wait_for_timeout(4000)
-                    if mp4_bodies:
-                        for q in ["_1080p", "_720p", "_480p"]:
-                            for url, data in mp4_bodies.items():
-                                if q in url:
-                                    best_url, best_data = url, data
-                                    logger.info(f"r34gen: выбрано качество {q} из route")
-                                    break
-                            if best_data:
-                                break
-                        if not best_data:
-                            url, data = next(iter(mp4_bodies.items()))
-                            best_url, best_data = url, data
-                            logger.info(f"r34gen: базовое качество из route")
-
-                if not best_data:
-                    logger.debug(f"r34gen: mp4 не получен для {entry['page_url']}")
+                if selected is None:
+                    logger.info("r34gen: %s no video met the resolution requirement", entry["id"])
                     continue
 
+                best_url, best_data = selected
                 tags = await _extract_tags_playwright(page, entry.get("title", ""))
 
                 results.append({
@@ -386,10 +348,10 @@ async def _fetch_video_details_playwright(entries: list[dict]) -> list[dict]:
                     "tags": tags,
                     "data": best_data,
                 })
-                logger.info(f"r34gen: ✅ {entry['id']} — {best_url.split('?')[0][-40:]} — {len(best_data)} байт")
+                logger.info("r34gen: selected %s (%s bytes)", entry["id"], len(best_data))
 
-            except Exception as e:
-                logger.warning(f"r34gen: ошибка {entry['page_url']}: {e}")
+            except Exception as error:
+                logger.warning("r34gen: %s failed: %s", entry["id"], type(error).__name__)
             finally:
                 await page.unroute("**/get_file/**")
                 await page.close()
@@ -465,7 +427,7 @@ def _fetch_variation(variation: dict, pages: int) -> list[dict]:
 
 # ── Основная функция ───────────────────────────────────────────────────────────
 
-async def fetch_rule34gen(limit: int = 20) -> list[dict]:
+async def fetch_rule34gen(limit: int = 20, *, probe_video) -> list[dict]:
     all_raw: list[dict] = []
 
     for variation in VARIATIONS:
@@ -496,7 +458,7 @@ async def fetch_rule34gen(limit: int = 20) -> list[dict]:
         all_raw = [e for e in all_raw if e.get("likes", 0) >= R34G_MIN_SCORE]
 
     candidates = all_raw[:15]
-    detailed = await _fetch_video_details_playwright(candidates)
+    detailed = await _fetch_video_details_playwright(candidates, probe_video)
 
     items: list[dict] = []
     for entry in detailed:
@@ -504,11 +466,6 @@ async def fetch_rule34gen(limit: int = 20) -> list[dict]:
             break
         url = entry.get("url", "")
         if not url or not url.startswith("http"):
-            continue
-
-        # Фильтр: только mp4
-        if '.mp4' not in url.lower():
-            logger.debug(f"r34gen: не mp4, пропускаем: {url.split('?')[0][-50:]}")
             continue
 
         items.append({
@@ -537,5 +494,5 @@ def download_file(url: str, timeout: int = 60) -> tuple[Optional[bytes], Optiona
         r.raise_for_status()
         return r.content, r.headers.get("Content-Type", "").lower()
     except Exception as e:
-        logger.error(f"r34gen: ошибка скачивания {url}: {e}")
+        logger.error("r34gen: download failed: %s", type(e).__name__)
         return None, None

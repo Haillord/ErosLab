@@ -68,6 +68,8 @@ jobs:
           RULE34_MIN_SCORE: "10"
           R34V_PHPSESSID: ${{ secrets.R34V_PHPSESSID }}
           R34V_KT_ACCTOKEN: ${{ secrets.R34V_KT_ACCTOKEN }}
+          ENABLE_RULE34GEN: ${{ vars.ENABLE_RULE34GEN || 'false' }}
+          R34G_PHPSESSID: ${{ secrets.R34G_PHPSESSID }}
           # ── Настройки бота ─────────────────────────────────────────────
           REVIEW_MODE: "false"
           ALLOW_MATURE_FALLBACK: "false"
