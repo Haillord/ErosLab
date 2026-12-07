@@ -279,7 +279,7 @@ async def _select_video(context, page, entry, probe_video, mp4_bodies):
 
 # ── Детали видео через Playwright ─────────────────────────────────────────────
 
-async def _fetch_video_details_playwright(entries: list[dict], probe_video) -> list[dict]:
+async def _fetch_video_details_playwright(entries: list[dict], limit, probe_video, is_blacklisted) -> list[dict]:
     try:
         from playwright.async_api import async_playwright
     except ImportError:
@@ -341,6 +341,9 @@ async def _fetch_video_details_playwright(entries: list[dict], probe_video) -> l
 
                 best_url, best_data = selected
                 tags = await _extract_tags_playwright(page, entry.get("title", ""))
+                if is_blacklisted and is_blacklisted(tags):
+                    logger.info("r34gen: %s skipped by tag filter", entry["id"])
+                    continue
 
                 results.append({
                     **entry,
@@ -348,7 +351,10 @@ async def _fetch_video_details_playwright(entries: list[dict], probe_video) -> l
                     "tags": tags,
                     "data": best_data,
                 })
-                logger.info("r34gen: selected %s (%s bytes)", entry["id"], len(best_data))
+                logger.info("r34gen: selected %s (%s bytes), ready %s/%s",
+                            entry["id"], len(best_data), len(results), limit)
+                if len(results) >= limit:
+                    break
 
             except Exception as error:
                 logger.warning("r34gen: %s failed: %s", entry["id"], type(error).__name__)
@@ -427,7 +433,10 @@ def _fetch_variation(variation: dict, pages: int) -> list[dict]:
 
 # ── Основная функция ───────────────────────────────────────────────────────────
 
-async def fetch_rule34gen(limit: int = 20, *, probe_video) -> list[dict]:
+async def fetch_rule34gen(limit: int = 20, *, probe_video, exclude_ids=frozenset(), is_blacklisted=None) -> list[dict]:
+    if limit <= 0:
+        return []
+
     all_raw: list[dict] = []
 
     for variation in VARIATIONS:
@@ -443,7 +452,7 @@ async def fetch_rule34gen(limit: int = 20, *, probe_video) -> list[dict]:
     deduped: list[dict] = []
     for e in all_raw:
         eid = e.get("id", "")
-        if eid and eid not in seen_ids:
+        if eid and eid not in seen_ids and eid not in exclude_ids:
             seen_ids.add(eid)
             deduped.append(e)
     all_raw = deduped
@@ -458,12 +467,12 @@ async def fetch_rule34gen(limit: int = 20, *, probe_video) -> list[dict]:
         all_raw = [e for e in all_raw if e.get("likes", 0) >= R34G_MIN_SCORE]
 
     candidates = all_raw[:15]
-    detailed = await _fetch_video_details_playwright(candidates, probe_video)
+    if not candidates:
+        return []
+    detailed = await _fetch_video_details_playwright(candidates, limit, probe_video, is_blacklisted)
 
     items: list[dict] = []
     for entry in detailed:
-        if len(items) >= limit:
-            break
         url = entry.get("url", "")
         if not url or not url.startswith("http"):
             continue

@@ -76,11 +76,8 @@ NSFW_RATIO = float(os.environ.get("NSFW_RATIO", "0.6"))  # 60% XXX, 40% Mature
 # Временно отключить Rule34 (True = только CivitAI для тестов)
 TEST_CIVITAI_ONLY = False
 
-# Режим отладки: только rule34gen (True = только Rule34Gen для тестов)
-TEST_RULE34GEN_ONLY = False
-
-# Тумблеры отключения источников (ENV: "true" / "false")
-ENABLE_RULE34GEN = os.environ.get("ENABLE_RULE34GEN", "false").lower() in ("1", "true", "yes", "on")
+RULE34GEN_ONLY = os.environ.get("RULE34GEN_ONLY", "false").strip().lower() in ("1", "true", "yes", "on")
+ENABLE_RULE34GEN = RULE34GEN_ONLY or os.environ.get("ENABLE_RULE34GEN", "false").lower() in ("1", "true", "yes", "on")
 
 HISTORY_FILE = "posted_ids.json"
 HASHES_FILE  = "posted_hashes.json"
@@ -839,17 +836,20 @@ async def fetch_candidates_once(media_type):
     matches_media = _is_photo_item if media_type == "image" else lambda item: not _is_photo_item(item)
 
     async def _fetch_rule34gen_async():
-        return await fetch_rule34gen(probe_video=get_video_metadata)
+        return await fetch_rule34gen(
+            limit=4,
+            probe_video=get_video_metadata,
+            exclude_ids=posted_ids,
+            is_blacklisted=has_blacklisted,
+        )
 
-    # ── Режим отладки: только Rule34Gen ──────────────────────────────────
-    if TEST_RULE34GEN_ONLY:
-        logger.info("Source: Rule34Gen only (TEST_RULE34GEN_ONLY=True)")
+    if RULE34GEN_ONLY:
+        logger.info("Source: rule34gen (RULE34GEN_ONLY=True)")
         items = await _fetch_rule34gen_async()
-        if not items:
-            logger.warning("TEST_RULE34GEN_ONLY=True и Rule34Gen ничего не вернул")
-            return "rule34gen", []
-        # Не фильтруем по posted_ids — первый пост всё равно не постился
-        fresh = [i for i in items if matches_media(i) and not has_blacklisted(i.get("tags", []))]
+        fresh = [
+            item for item in items
+            if item["id"] not in posted_ids and matches_media(item) and not has_blacklisted(item.get("tags", []))
+        ]
         logger.info(f"Rule34Gen fresh: {len(fresh)} / {len(items)}")
         return "rule34gen", fresh
 
@@ -1069,7 +1069,7 @@ async def main():
         flush_stats_once()
         return
 
-    if not CIVITAI_API_KEY and not TEST_RULE34GEN_ONLY:
+    if not CIVITAI_API_KEY and not RULE34GEN_ONLY:
         logger.error("No CIVITAI_API_KEY found!")
         flush_stats_once()
         return
@@ -1086,7 +1086,7 @@ async def main():
         f"min_bitrate_720p={MIN_BITRATE_720P}, "
         f"min_bitrate_1080p={MIN_BITRATE_1080P}"
     )
-    logger.info(f"ENABLE_RULE34GEN={ENABLE_RULE34GEN}")
+    logger.info("ENABLE_RULE34GEN=%s, RULE34GEN_ONLY=%s", ENABLE_RULE34GEN, RULE34GEN_ONLY)
     logger.info("=" * 50)
 
     target_chat_id = TELEGRAM_CHANNEL_ID
@@ -1095,7 +1095,7 @@ async def main():
     MAX_ATTEMPTS  = 10
 
     paid_day = _due_paid_post_day(target_chat_id)
-    media_type = "video" if paid_day else get_next_media_type()
+    media_type = "video" if paid_day or RULE34GEN_ONLY else get_next_media_type()
     logger.info(f"Requested media type: {media_type} (paid_slot={bool(paid_day)})")
     source, fresh_items = await fetch_candidates_once(media_type)
     if not fresh_items:

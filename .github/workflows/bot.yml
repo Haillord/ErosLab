@@ -69,6 +69,7 @@ jobs:
           R34V_PHPSESSID: ${{ secrets.R34V_PHPSESSID }}
           R34V_KT_ACCTOKEN: ${{ secrets.R34V_KT_ACCTOKEN }}
           ENABLE_RULE34GEN: ${{ vars.ENABLE_RULE34GEN || 'false' }}
+          RULE34GEN_ONLY: ${{ vars.RULE34GEN_ONLY || 'false' }}
           R34G_PHPSESSID: ${{ secrets.R34G_PHPSESSID }}
           # ── Настройки бота ─────────────────────────────────────────────
           REVIEW_MODE: "false"
