@@ -11,10 +11,17 @@ import requests
 from bs4 import BeautifulSoup
 
 
-STEAM_UPCOMING = "https://store.steampowered.com/explore/upcoming/"
+STEAM_SEXUAL_CONTENT_TAG = "12095"
+STEAM_HENTAI_TAG = "9130"
+STEAM_VISUAL_NOVEL_TAG = "3799"
+STEAM_UPCOMING = (
+    "https://store.steampowered.com/search/?filter=comingsoon&category1=998"
+    f"&tags={STEAM_SEXUAL_CONTENT_TAG}&ignore_preferences=1&l=english"
+)
 STEAM_NEWS = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 GEMATSU_FEED = "https://www.gematsu.com/feed"
 UNREAL_FEED = "https://forums.unrealengine.com/c/community/showcase/154.rss"
+MODDB_FEEDS = ("https://rss.moddb.com/headlines/feed/rss.xml", "https://rss.moddb.com/news/feed/rss.xml")
 SMILEGATE_NEWS = "https://newsroom.smilegate.com/bbs/board.php?bo_table=eng"
 GOOD_SMILE_STORE = "https://www.goodsmile.com/en"
 BLUESKY_FEED = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed"
@@ -22,6 +29,28 @@ BLUESKY_FEED = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed"
 ANNOUNCEMENT = re.compile(
     r"\b(announc\w*|reveal\w*|trailer|demo|beta|playtest|launch\w*|release\w*|"
     r"gameplay|showcase|update|expansion)\b", re.IGNORECASE,
+)
+MOD_MILESTONE = re.compile(
+    r"\b(out now|now available|release[sd]?|launch(?:es|ed)?|announc(?:ed|ement)|"
+    r"trailer|demo|public beta|major update)\b", re.IGNORECASE,
+)
+MOD_FEATURE = re.compile(
+    r"\b(total conversion|standalone|fan[- ]?(?:made|remake|game)|overhaul|"
+    r"remake|remaster|expansion|(?:new|full|original) (?:campaign|chapter|story|"
+    r"missions?|locations?|levels?))\b", re.IGNORECASE,
+)
+MOD_MINOR = re.compile(r"\b(hot[- ]?fix|minor update|bugfix|trainer|save editor)\b", re.IGNORECASE)
+CHANNEL_TOPIC = re.compile(
+    r"🔞|(?<!\w)(?:18\s*\+|(?:nsfw|hentai|eroge|erotic|lewd\w*|"
+    r"adult[- ]only|adult[- ]content|sexual[- ]content|nudity|fan[- ]?service|"
+    r"bikini|swimsuit|lingerie|boudoir|bunny[- ](?:ver|outfit|suit)|"
+    r"(?:breast|bust|butt|body jiggle) physics|"
+    r"эротик\w*|хентай\w*|фан[- ]?сервис\w*|купальник\w*|бикини)\b)",
+    re.IGNORECASE,
+)
+NEGATED_TOPIC = re.compile(
+    r"\b(?:no|without|does not contain|doesn’t contain|doesn't contain|free of)\s+"
+    r"(?:any\s+)?(?:nsfw(?:\s+content)?|sexual content|adult content|nudity)\b", re.IGNORECASE,
 )
 GAME_MERCH = re.compile(
     r"\b(genshin|honkai|nikke|nier|persona|zelda|diablo|warcraft|baldur|atelier|"
@@ -33,7 +62,7 @@ STEAM_APP = re.compile(r"^/app/(\d+)(?:/([^/]+))?")
 MEDIA_DOMAINS = (
     "steamstatic.com", "akamaihd.net", "gematsu.com", "unrealengine.com",
     "epicgames.com", "goodsmile.com", "goodsmile.info", "smilegate.com",
-    "ytimg.com", "bsky.app", "d3kjluh73b9h9o.cloudfront.net",
+    "ytimg.com", "bsky.app", "moddb.com", "d3kjluh73b9h9o.cloudfront.net",
 )
 
 
@@ -81,6 +110,11 @@ def _item(url, title, description="", images=(), tags=(), trailer=None, video=No
         "video": video, "trailer": trailer, "tags": list(tags),
         "external": True, "is_visual_novel": False,
     }
+
+
+def fits_channel(item):
+    source_text = " ".join((item["title"], item["description"][:1500], *item["tags"]))
+    return bool(CHANNEL_TOPIC.search(NEGATED_TOPIC.sub("", source_text)))
 
 
 def _page_item(session, url, title="", description="", tags=()):
@@ -153,20 +187,31 @@ def steam_items(session, history):
 
     page = BeautifulSoup(_document(session, STEAM_UPCOMING).content, "html.parser")
     seen = set(history)
-    for link in page.select('a[href*="/app/"]'):
+    for link in page.select('a.search_result_row[href*="/app/"]'):
         href = urljoin(STEAM_UPCOMING, link["href"])
         app = STEAM_APP.match(urlsplit(href).path)
+        tag_ids = set(re.findall(r"\d+", link.get("data-ds-tagids", "")))
         if not app or not _host_is(href, ("steampowered.com",)):
+            continue
+        if STEAM_SEXUAL_CONTENT_TAG in tag_ids:
+            steam_tag = "Sexual Content"
+        elif STEAM_HENTAI_TAG in tag_ids:
+            steam_tag = "Hentai"
+        else:
             continue
         url = f"https://store.steampowered.com/app/{app[1]}/"
         if url in seen:
             continue
         seen.add(url)
         image = link.select_one("img[src]")
-        title = (app[2] or "").replace("_", " ")
+        title_node = link.select_one(".title")
+        title = title_node.get_text(" ", strip=True) if title_node else (app[2] or "").replace("_", " ")
         if title:
             images = [urljoin(url, image["src"])] if image else []
-            yield _item(url, title, f"{title} входит в список ближайших релизов Steam.", images, ("steam",))
+            game = _item(url, title, f"Игра отмечена тегом {steam_tag} в списке ближайших релизов Steam.",
+                         images, ("steam", steam_tag.lower().replace(" ", "-")))
+            game["is_visual_novel"] = STEAM_VISUAL_NOVEL_TAG in tag_ids
+            yield game
 
 
 def publisher_items(session):
@@ -191,6 +236,29 @@ def merch_items(session):
             continue
         seen.add(match[1])
         yield _page_item(session, f"https://www.goodsmile.com/en/product/{match[1]}", tags=("figures",))
+
+
+def moddb_items(session, history):
+    seen = set(history)
+    for feed_url in MODDB_FEEDS:
+        try:
+            for item in _rss_items(session, feed_url, ("moddb.com",), ("mods",), days=7):
+                url = item["url"]
+                title = item["title"]
+                if url in seen or not re.match(r"^/mods/[^/]+(?:/|$)", urlsplit(url).path):
+                    continue
+                if MOD_MINOR.search(title) or not (
+                    MOD_MILESTONE.search(title) or MOD_FEATURE.search(f"{title} {item['description']}")
+                ):
+                    continue
+                seen.add(url)
+                item["source_label"] = "ModDB"
+                yield item
+        except requests.HTTPError as error:
+            if error.response is not None and error.response.status_code == 429:
+                raise
+        except (requests.RequestException, ElementTree.ParseError):
+            continue
 
 
 def youtube_items(session):
@@ -238,6 +306,7 @@ def external_game_sources(session, history):
         "publisher": lambda: publisher_items(session),
         "gematsu": lambda: _rss_items(session, GEMATSU_FEED, ("gematsu.com",), ("gaming-news",), ANNOUNCEMENT),
         "unreal": lambda: _rss_items(session, UNREAL_FEED, ("unrealengine.com",), ("unreal-engine",), days=7),
+        "moddb": lambda: moddb_items(session, history),
         "merch": lambda: merch_items(session),
         "youtube": lambda: youtube_items(session),
         "cosplay": lambda: cosplay_items(session),

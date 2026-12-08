@@ -20,7 +20,7 @@ from bs4 import BeautifulSoup
 from PIL import Image
 
 from caption_generator import CHANNEL_LINKS, _call_ai_chat
-from games_sources import external_game_sources
+from games_sources import external_game_sources, fits_channel
 from gist_storage import load_all_state, save_all_state
 
 
@@ -280,7 +280,8 @@ def _format_caption(game):
     if game["trailer"]:
         body.append(f'<a href="{escape(game["trailer"])}">Трейлер</a>')
     if external:
-        body.append(f'<a href="{escape(game["url"])}">Источник</a>')
+        source_label = escape(game.get("source_label", "Источник"))
+        body.append(f'<a href="{escape(game["url"])}">{source_label}</a>')
     body.append(_format_hashtags(game["tags"], adult=not external))
     sections = [f"<b>{escape(game['title'])}</b>", "\n".join(body), CHANNEL_LINKS]
     return "\n\n".join(sections)
@@ -400,7 +401,7 @@ def _select_post(session, feeds, history, last_source):
         try:
             candidates = sources[source]()
             if source != "itch":
-                candidates = ((None, game) for game in islice(candidates, MAX_CANDIDATES))
+                candidates = ((None, game) for game in islice(filter(fits_channel, candidates), MAX_CANDIDATES))
             for period, game in candidates:
                 game["title"] = _compact(game["title"], 100)
                 game["description"] = _compact(game["description"], 1000)
@@ -408,7 +409,7 @@ def _select_post(session, feeds, history, last_source):
                 if not game["title"] or game["url"] in seen or title_key in seen:
                     continue
                 if game["is_visual_novel"]:
-                    novels.append((period, game))
+                    novels.append((source, period, game))
                     continue
                 photos, video = _post_media(session, game)
                 if photos or video is not None or game.get("external"):
@@ -416,14 +417,14 @@ def _select_post(session, feeds, history, last_source):
         except (requests.RequestException, ElementTree.ParseError, ValueError) as error:
             logger.warning("Skipping game pool source %s: %s", source, type(error).__name__)
 
-    for period, game in novels:
+    for source, period, game in novels:
         try:
             photos, video = _post_media(session, game)
         except requests.RequestException as error:
             logger.warning("Skipping unavailable visual novel media: %s", type(error).__name__)
             break
-        if photos or video is not None:
-            return "itch", period, game, photos, video
+        if photos or video is not None or game.get("external"):
+            return source, period, game, photos, video
     return None
 
 
