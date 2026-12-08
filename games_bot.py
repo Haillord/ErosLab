@@ -6,6 +6,8 @@ import json
 import logging
 import os
 import re
+import subprocess
+import tempfile
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -20,7 +22,10 @@ from bs4 import BeautifulSoup
 from PIL import Image
 
 from caption_generator import CHANNEL_LINKS, _call_ai_chat
-from games_sources import external_game_sources, fits_channel
+from games_sources import (
+    MEDIA_DOMAINS, STEAM_CDN_HOSTS, article_video_links, external_game_sources,
+    fits_channel, hls_renditions, steam_app_media, video_links,
+)
 from gist_storage import load_all_state, save_all_state
 
 
@@ -31,6 +36,7 @@ GAME_FEED_PERIODS = ("all", "year", "month", "week", "day")
 MAX_CANDIDATES = 12
 MAX_SCREENSHOTS = 3
 MAX_FEED_RETRY_WAIT = 30
+MAX_VIDEO_BYTES = 49_000_000
 ADULT_GAME_TAGS = {"adult", "adult-content", "erotic", "nsfw", "18-plus"}
 VISUAL_NOVEL_TAGS = {"visual-novel", "visualnovel"}
 COMMON_GAME_HASHTAGS = ("ErosLabGames", "IndieGames", "Игры", "18Plus")
@@ -163,25 +169,14 @@ def _read_game(session, url, title, feed_description):
         if choices and not any(set(choices).intersection(existing) for existing in images):
             images.append(choices)
 
-    trailer_url = None
-    for node in page.select("iframe[src], [data-video_embed], .video_embed a[href]"):
-        link = node.get("src") or node.get("data-video_embed") or node.get("href") or ""
-        trailer = urljoin(url, link)
-        if _is_https_host(trailer, ("youtube.com", "youtube-nocookie.com", "youtu.be", "vimeo.com")):
-            trailer_url = trailer
-            break
-
-    video_url = None
-    for node in page.select("video[src], video source[src], meta[property='og:video:secure_url'], meta[property='og:video']"):
-        candidate = urljoin(url, node.get("src") or node.get("content") or "")
-        if _is_https_host(candidate, ("itch.io", "itch.zone")) and urlsplit(candidate).path.lower().endswith(".mp4"):
-            video_url = candidate
-            break
+    video_url, trailer_url = video_links(page, url, asset_hosts=("itch.io", "itch.zone"))
+    if not trailer_url and video_url and urlsplit(video_url).path.lower().endswith(".mp4"):
+        trailer_url = video_url
 
     return {
         "url": url, "title": _compact(title, 100), "description": _compact(description, 1000),
         "images": images[:MAX_SCREENSHOTS + 1],
-        "trailer": trailer_url or video_url, "video": video_url,
+        "trailer": trailer_url, "video": video_url,
         "adult_tags": sorted(ADULT_GAME_TAGS.intersection(tags)), "tags": tags,
         "is_visual_novel": visual_novel_genre or bool(VISUAL_NOVEL_TAGS.intersection(tags)),
     }
@@ -277,7 +272,7 @@ def _format_caption(game):
     body = []
     if description:
         body.append(f"<blockquote>{escape(description)}</blockquote>")
-    if game["trailer"]:
+    if game["trailer"] and (not external or game["trailer"] != game["url"]):
         body.append(f'<a href="{escape(game["trailer"])}">Трейлер</a>')
     if external:
         source_label = escape(game.get("source_label", "Источник"))
@@ -307,7 +302,7 @@ def _download_video(session, url):
     if not url:
         return None
     try:
-        video = _download_media(session, url, {"video/mp4", "application/octet-stream"}, 49_000_000)
+        video = _download_media(session, url, {"video/mp4", "application/octet-stream"}, MAX_VIDEO_BYTES)
     except requests.RequestException as error:
         if error.response is not None and error.response.status_code == 429:
             raise
@@ -362,7 +357,8 @@ async def _publish(bot, channel_id, caption, photos, video=None):
     from telegram import InputMediaPhoto, InputMediaVideo
 
     if video is not None and not photos:
-        await bot.send_video(chat_id=channel_id, video=video, caption=caption, parse_mode="HTML", write_timeout=60)
+        await bot.send_video(chat_id=channel_id, video=video, caption=caption, parse_mode="HTML",
+                             supports_streaming=True, write_timeout=60)
         return
     if video is None and len(photos) == 1:
         await bot.send_photo(chat_id=channel_id, photo=photos[0], caption=caption, parse_mode="HTML")
@@ -373,7 +369,7 @@ async def _publish(bot, channel_id, caption, photos, video=None):
 
     album = [InputMediaPhoto(media=photo) for photo in photos]
     if video is not None:
-        album.insert(0, InputMediaVideo(media=video))
+        album.insert(0, InputMediaVideo(media=video, supports_streaming=True))
     await bot.send_media_group(chat_id=channel_id, media=album, caption=caption, parse_mode="HTML", write_timeout=60)
 
 
@@ -383,9 +379,116 @@ def _title_key(title):
 
 
 def _post_media(session, game):
-    video = _download_video(session, game["video"])
+    if "steam_app_id" in game:
+        return _steam_post_media(session, game)
+    if game.get("external") and not game["video"]:
+        try:
+            game["video"], trailer = article_video_links(session, game["url"])
+            game["trailer"] = game["trailer"] or trailer
+        except requests.RequestException as error:
+            logger.info("Video lookup unavailable on source page: %s", type(error).__name__)
+    video = _prepare_native_video(session, game["video"])
     image_choices = game["images"][1:] if video is not None else game["images"]
     return _download_photos(session, image_choices), video
+
+
+def _steam_post_media(session, game):
+    try:
+        media = steam_app_media(session, game["steam_app_id"])
+    except (requests.RequestException, ValueError) as error:
+        logger.info("Steam page media unavailable for app %s: %s", game["steam_app_id"], type(error).__name__)
+        return [], None
+    if media["description"]:
+        game["description"] = _compact(media["description"], 1000)
+
+    video = None
+    for url in media["direct_videos"] + media["streams"]:
+        video = _prepare_native_video(session, url, STEAM_CDN_HOSTS)
+        if video is not None:
+            break
+    screenshots = media["screenshots"][:MAX_SCREENSHOTS if video else MAX_SCREENSHOTS + 1]
+    photos = _download_photos(session, screenshots)
+    if not photos and video is None:
+        photos = _download_photos(session, media["cover"])
+    return photos, video
+
+
+def _prepare_native_video(session, url, asset_hosts=MEDIA_DOMAINS):
+    if not url:
+        return None
+    if not urlsplit(url).path.lower().endswith(".m3u8"):
+        return _download_video(session, url)
+    if not _is_https_host(url, asset_hosts):
+        return None
+    try:
+        for quality, video_url, audio_url in hls_renditions(session, url, asset_hosts):
+            segments = None
+            if not audio_url and _is_https_host(video_url, ("video.bsky.app",)):
+                segments = _bluesky_video_segments(session, video_url)
+            video = _remux_hls_video(video_url, audio_url, segments=segments)
+            if video is not None:
+                logger.info("HLS video prepared: short_edge=%s, bytes=%s", quality or "original", len(video.getbuffer()))
+                return video
+    except requests.RequestException as error:
+        logger.info("HLS video unavailable: %s", type(error).__name__)
+    return None
+
+
+def _bluesky_video_segments(session, url):
+    response = session.get(url, timeout=8)
+    response.raise_for_status()
+    playlist = response.text
+    if "#EXT-X-ENDLIST" not in playlist or "#EXT-X-KEY" in playlist or "#EXT-X-MAP" in playlist:
+        return None
+    links = [line.strip() for line in playlist.splitlines() if line.strip() and not line.startswith("#")]
+    data = BytesIO()
+    for link in links:
+        segment_url = urljoin(url, link)
+        if not _is_https_host(segment_url, ("video.bsky.app",)) or not urlsplit(segment_url).path.endswith(".ts"):
+            return None
+        segment = _download_media(
+            session, segment_url, {"video/mp2t", "video/mpeg", "application/octet-stream"},
+            MAX_VIDEO_BYTES - data.tell(),
+        )
+        if segment is None:
+            return None
+        data.write(segment.getbuffer())
+    return data.getvalue() or None
+
+
+def _remux_hls_video(video_url, audio_url, *, segments=None):
+    input_options = ["-protocol_whitelist", "https,tls,tcp,crypto", "-rw_timeout", "8000000", "-f", "hls"]
+    command = ["ffmpeg", "-nostdin", "-loglevel", "error", "-xerror"]
+    if segments is not None:
+        command.extend(["-f", "mpegts", "-i", "pipe:0"])
+    else:
+        command.extend([*input_options, "-i", video_url])
+    if audio_url:
+        command.extend([*input_options, "-i", audio_url, "-map", "0:v:0", "-map", "1:a:0"])
+    else:
+        command.extend(["-map", "0:v:0", "-map", "0:a:0?"])
+
+    output_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as output:
+            output_path = output.name
+        command.extend(["-c", "copy", "-movflags", "+faststart", "-fs", str(MAX_VIDEO_BYTES),
+                        "-y", output_path])
+        result = subprocess.run(command, input=segments, capture_output=True, timeout=60, check=False)
+        size = os.path.getsize(output_path)
+        if result.returncode or not 0 < size < MAX_VIDEO_BYTES - 128_000:
+            logger.info("HLS video rendition failed or exceeded the upload limit")
+            return None
+        with open(output_path, "rb") as output:
+            video = BytesIO(output.read())
+        video.name = "trailer.mp4"
+        return video
+    except (OSError, subprocess.TimeoutExpired) as error:
+        logger.info("HLS video remux failed: %s", type(error).__name__)
+        return None
+    finally:
+        if output_path is not None:
+            os.unlink(output_path)
 
 
 def _select_post(session, feeds, history, last_source):

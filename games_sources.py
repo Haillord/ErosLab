@@ -19,6 +19,8 @@ STEAM_UPCOMING = (
     f"&tags={STEAM_SEXUAL_CONTENT_TAG}&ignore_preferences=1&l=english"
 )
 STEAM_NEWS = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
+STEAM_APP_DETAILS = "https://store.steampowered.com/api/appdetails"
+STEAM_CDN_HOSTS = ("steamstatic.com", "akamaihd.net")
 GEMATSU_FEED = "https://www.gematsu.com/feed"
 UNREAL_FEED = "https://forums.unrealengine.com/c/community/showcase/154.rss"
 MODDB_FEEDS = ("https://rss.moddb.com/headlines/feed/rss.xml", "https://rss.moddb.com/news/feed/rss.xml")
@@ -62,7 +64,11 @@ STEAM_APP = re.compile(r"^/app/(\d+)(?:/([^/]+))?")
 MEDIA_DOMAINS = (
     "steamstatic.com", "akamaihd.net", "gematsu.com", "unrealengine.com",
     "epicgames.com", "goodsmile.com", "goodsmile.info", "smilegate.com",
-    "ytimg.com", "bsky.app", "moddb.com", "d3kjluh73b9h9o.cloudfront.net",
+    "ytimg.com", "bsky.app", "moddb.com", "itch.io", "itch.zone", "d3kjluh73b9h9o.cloudfront.net",
+)
+ARTICLE_VIDEO_HOSTS = (
+    "steampowered.com", "steamcommunity.com", "gematsu.com", "unrealengine.com",
+    "goodsmile.com", "smilegate.com", "moddb.com",
 )
 
 
@@ -117,6 +123,40 @@ def fits_channel(item):
     return bool(CHANNEL_TOPIC.search(NEGATED_TOPIC.sub("", source_text)))
 
 
+def video_links(page, url, *, asset_hosts=MEDIA_DOMAINS, extra_urls=()):
+    mp4 = stream = trailer = None
+    links = list(extra_urls)
+    for node in page.select(
+        'video[src], source[src], iframe[src], a[href], [data-video_embed], [data-mp4-source], '
+        'meta[property^="og:video"], meta[name="twitter:player:stream"]'
+    ):
+        href = (node.get("data-mp4-source") or node.get("src") or node.get("content")
+                or node.get("data-video_embed") or node.get("href"))
+        if href:
+            links.append(href)
+    for link in links:
+        candidate = urljoin(url, link)
+        parts = urlsplit(candidate)
+        path = parts.path.lower()
+        if _host_is(candidate, asset_hosts):
+            if not mp4 and path.endswith(".mp4"):
+                mp4 = candidate
+            elif not stream and path.endswith(".m3u8"):
+                stream = candidate
+        if not trailer and _host_is(candidate, ("youtube.com", "youtube-nocookie.com", "youtu.be", "vimeo.com")):
+            if (path.startswith(("/embed/", "/shorts/", "/video/")) or path == "/watch"
+                    or parts.hostname == "youtu.be" or (_host_is(candidate, ("vimeo.com",)) and path.strip("/").isdigit())):
+                trailer = candidate
+    return mp4 or stream, trailer
+
+
+def article_video_links(session, url):
+    if not _host_is(url, ARTICLE_VIDEO_HOSTS):
+        return None, None
+    page = BeautifulSoup(_document(session, url).content, "html.parser")
+    return video_links(page, url)
+
+
 def _page_item(session, url, title="", description="", tags=()):
     page = BeautifulSoup(_document(session, url).content, "html.parser")
     meta = {node.get("property"): node.get("content") for node in page.select("meta[property][content]")}
@@ -127,7 +167,8 @@ def _page_item(session, url, title="", description="", tags=()):
         meta.get("og:description") or (description_node.get("content") if description_node else "")
     )
     image = urljoin(url, meta.get("og:image") or "")
-    return _item(url, title, description, [image] if meta.get("og:image") else [], tags)
+    video, trailer = video_links(page, url)
+    return _item(url, title, description, [image] if meta.get("og:image") else [], tags, trailer, video)
 
 
 def _rss_items(session, feed_url, hosts, tags, match=None, days=3):
@@ -148,16 +189,8 @@ def _rss_items(session, feed_url, hosts, tags, match=None, days=3):
         body = BeautifulSoup(html, "html.parser")
         images = [node.get("url") for node in entry.findall(".//{*}thumbnail")]
         images.extend(urljoin(url, node["src"]) for node in body.select("img[src]"))
-        trailer = None
-        video = None
-        for node in body.select("video[src], source[src], iframe[src], a[href]"):
-            media_url = urljoin(url, node.get("src") or node.get("href") or "")
-            if not video and _host_is(media_url, MEDIA_DOMAINS) and urlsplit(media_url).path.lower().endswith(".mp4"):
-                video = media_url
-            if not trailer and _host_is(media_url, ("youtube.com", "youtube-nocookie.com", "youtu.be", "vimeo.com")):
-                parts = urlsplit(media_url)
-                if parts.path.startswith(("/embed/", "/shorts/")) or parts.path == "/watch" or parts.hostname == "youtu.be":
-                    trailer = media_url
+        feed_enclosures = [node.get("url") for node in entry.findall("{*}enclosure") + entry.findall(".//{*}content")]
+        video, trailer = video_links(body, url, extra_urls=(link for link in feed_enclosures if link))
         yield _item(url, title, body.get_text(" ", strip=True), images, tags, trailer, video)
 
 
@@ -203,15 +236,74 @@ def steam_items(session, history):
         if url in seen:
             continue
         seen.add(url)
-        image = link.select_one("img[src]")
         title_node = link.select_one(".title")
         title = title_node.get_text(" ", strip=True) if title_node else (app[2] or "").replace("_", " ")
         if title:
-            images = [urljoin(url, image["src"])] if image else []
             game = _item(url, title, f"Игра отмечена тегом {steam_tag} в списке ближайших релизов Steam.",
-                         images, ("steam", steam_tag.lower().replace(" ", "-")))
+                         tags=("steam", steam_tag.lower().replace(" ", "-")))
             game["is_visual_novel"] = STEAM_VISUAL_NOVEL_TAG in tag_ids
+            game["steam_app_id"] = app[1]
             yield game
+
+
+def steam_app_media(session, app_id):
+    response = session.get(STEAM_APP_DETAILS, params={"appids": app_id, "l": "english"}, timeout=10)
+    response.raise_for_status()
+    app = response.json().get(app_id, {})
+    data = (app.get("data") or {}) if app.get("success") else {}
+    screenshots = dict.fromkeys(
+        shot["path_full"] for shot in (data.get("screenshots") or ())
+        if shot.get("path_full") and _host_is(shot["path_full"], STEAM_CDN_HOSTS)
+    )
+    cover = data.get("header_image") or ""
+    movies = sorted(data.get("movies") or (), key=lambda movie: not movie.get("highlight"))
+    direct_videos = []
+    streams = []
+    for movie in movies[:2]:
+        mp4 = movie.get("mp4") or {}
+        for quality in ("max", "480"):
+            candidate = mp4.get(quality) or ""
+            if _host_is(candidate, STEAM_CDN_HOSTS) and urlsplit(candidate).path.endswith(".mp4"):
+                direct_videos.append(candidate)
+        hls = movie.get("hls_h264") or ""
+        if _host_is(hls, STEAM_CDN_HOSTS) and urlsplit(hls).path.endswith(".m3u8"):
+            streams.append(hls)
+    return {
+        "screenshots": [[url] for url in list(screenshots)[:6]],
+        "cover": [[cover]] if _host_is(cover, STEAM_CDN_HOSTS) else [],
+        "direct_videos": list(dict.fromkeys(direct_videos)),
+        "streams": streams,
+        "description": _plain(data.get("short_description")),
+    }
+
+
+def hls_renditions(session, url, asset_hosts=MEDIA_DOMAINS):
+    lines = [line.strip() for line in _document(session, url).text.splitlines() if line.strip()]
+    audio = {}
+    variants = []
+    for line, following in zip(lines, lines[1:] + [""]):
+        if line.startswith("#EXT-X-MEDIA:TYPE=AUDIO"):
+            group = re.search(r'GROUP-ID="([^"]+)"', line)
+            path = re.search(r'URI="([^"]+)"', line)
+            if group and path:
+                audio_url = urljoin(url, path[1])
+                if _host_is(audio_url, asset_hosts):
+                    audio.setdefault(group[1], audio_url)
+        if not line.startswith("#EXT-X-STREAM-INF:") or not following or following.startswith("#"):
+            continue
+        resolution = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
+        group = re.search(r'AUDIO="([^"]+)"', line)
+        video_url = urljoin(url, following)
+        if _host_is(video_url, asset_hosts):
+            quality = min(map(int, resolution.groups())) if resolution else 0
+            variants.append((quality, video_url, group[1] if group else None))
+    # Prefer 720p, then 480p if the first rendition is too large for Telegram.
+    preferred = sorted((variant for variant in variants if 480 <= variant[0] <= 720), reverse=True)
+    if not preferred:
+        preferred = sorted(variants, key=lambda variant: abs(variant[0] - 720))
+    if not variants and any(line.startswith("#EXTINF:") for line in lines):
+        return [(0, url, None)]
+    return [(quality, video_url, audio.get(group)) for quality, video_url, group in preferred[:2]]
 
 
 def publisher_items(session):
@@ -267,7 +359,9 @@ def youtube_items(session):
         if not re.fullmatch(r"UC[\w-]{22}", channel.strip(), re.ASCII):
             continue
         url = f"https://www.youtube.com/feeds/videos.xml?channel_id={channel.strip()}"
-        yield from _rss_items(session, url, ("youtube.com",), ("trailer",), ANNOUNCEMENT)
+        for item in _rss_items(session, url, ("youtube.com",), ("trailer",), ANNOUNCEMENT):
+            item["source_label"] = "YouTube"
+            yield item
 
 
 def cosplay_items(session):
@@ -289,15 +383,20 @@ def cosplay_items(session):
                     or not re.search(r"\b(cosplay|cosplayer|costume|photoshoot)\b", text, re.IGNORECASE)
                     or not re.fullmatch(r"at://[^/]+/app\.bsky\.feed\.post/[a-zA-Z0-9._~-]+", uri)):
                 continue
-            images = post.get("embed", {}).get("images", [])
-            if images:
+            embed = post.get("embed") or {}
+            embed = embed.get("media", embed)
+            images = [image.get("thumb") for image in embed.get("images", [])]
+            playlist = embed.get("playlist") or ""
+            video = playlist if _host_is(playlist, ("video.bsky.app",)) else None
+            if video:
+                images.append(embed.get("thumbnail"))
+            if images or video:
                 url = f"https://bsky.app/profile/{handle}/post/{uri.rsplit('/', 1)[-1]}"
                 detail = " ".join(re.sub(r"https?://\S+|#\w+", "", text).split())
                 title = f"Косплей от {author.get('displayName') or handle}"
                 if detail:
                     title = f"{title} · {detail[:60]}"
-                yield _item(url, title, text,
-                            [image.get("thumb") for image in images], ("cosplay",))
+                yield _item(url, title, text, images, ("cosplay",), video=video)
 
 
 def external_game_sources(session, history):
