@@ -37,5 +37,7 @@ jobs:
           AI_PROVIDER: groq
           GROQ_MODEL: qwen/qwen3.8-27b
           GAMES_FEED_URL: ${{ vars.GAMES_FEED_URL }}
+          GAMES_YOUTUBE_CHANNELS: ${{ vars.GAMES_YOUTUBE_CHANNELS }}
+          GAMES_COSPLAY_ACCOUNTS: ${{ vars.GAMES_COSPLAY_ACCOUNTS }}
           GAMES_PUBLISH: ${{ inputs.publish }}
         run: python games_bot.py
