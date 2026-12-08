@@ -23,12 +23,14 @@ from gist_storage import load_all_state, save_all_state
 
 
 logger = logging.getLogger("ErosLab.Games")
-DEFAULT_FEED_URL = "https://itch.io/games/newest/genre-visual-novel/tag-erotic.xml"
 HISTORY_FILE = "posted_games.json"
+ROTATION_FILE = "games_feed_rotation.json"
+GAME_FEED_PERIODS = ("all", "year", "month", "week", "day")
 MAX_CANDIDATES = 12
 MAX_SCREENSHOTS = 3
 MAX_FEED_RETRY_WAIT = 30
 ADULT_GAME_TAGS = {"adult", "adult-content", "erotic", "nsfw", "18-plus"}
+VISUAL_NOVEL_TAGS = {"visual-novel", "visualnovel"}
 COMMON_GAME_HASHTAGS = ("ErosLabGames", "IndieGames", "Игры", "18Plus")
 MAX_SOURCE_HASHTAGS = 4
 
@@ -76,6 +78,42 @@ def _feed_games(session, feed_url):
         yield url, item.findtext("title") or "", item.findtext("description") or ""
 
 
+def _game_feeds(feed_override, next_period):
+    if feed_override:
+        if not _is_https_host(feed_override, ("itch.io",)):
+            raise ValueError("GAMES_FEED_URL must be an HTTPS itch.io RSS feed")
+        return [("custom", feed_override)]
+
+    periods = GAME_FEED_PERIODS
+    start = periods.index(next_period) if next_period in periods else 0
+    year = datetime.now(timezone.utc).year
+    filters = {"all": "", "year": f"year-{year}/", "month": "last-30-days/",
+               "week": "last-7-days/", "day": "last-day/"}
+    return [
+        (period, f"https://itch.io/games/{filters[period]}tag-erotic.xml")
+        for period in periods[start:] + periods[:start]
+    ]
+
+
+def _game_candidates(session, feeds, history):
+    seen = set(history)
+    for period, feed_url in feeds:
+        logger.info("Reading itch.io game feed: %s (%s)", period, feed_url)
+        try:
+            entries = list(_feed_games(session, feed_url))
+        except (requests.RequestException, ElementTree.ParseError) as error:
+            response = getattr(error, "response", None)
+            if response is not None and response.status_code == 429:
+                raise
+            logger.warning("Skipping unavailable game feed %s: %s", period, type(error).__name__)
+            continue
+
+        fresh = (entry for entry in entries if entry[0] not in seen)
+        for url, title, description in islice(fresh, MAX_CANDIDATES):
+            seen.add(url)
+            yield period, url, title, description
+
+
 def _read_game(session, url, title, feed_description):
     response = session.get(url, timeout=15)
     response.raise_for_status()
@@ -92,9 +130,15 @@ def _read_game(session, url, title, feed_description):
         description = BeautifulSoup(feed_description, "html.parser").get_text(" ")
 
     tags = []
+    visual_novel_genre = False
     for row in page.select(".game_info_panel_widget tr"):
         cells = row.find_all("td", recursive=False)
-        if len(cells) < 2 or cells[0].get_text(strip=True).lower() != "tags":
+        if len(cells) < 2:
+            continue
+        label = cells[0].get_text(strip=True).casefold()
+        if label == "genre":
+            visual_novel_genre = cells[1].get_text(" ", strip=True).casefold() == "visual novel"
+        if label != "tags":
             continue
         for link in cells[1].find_all("a"):
             path = urlsplit(link.get("href", "")).path.rstrip("/")
@@ -137,7 +181,28 @@ def _read_game(session, url, title, feed_description):
         "images": images[:MAX_SCREENSHOTS + 1],
         "trailer": trailer_url or video_url, "video": video_url,
         "adult_tags": sorted(ADULT_GAME_TAGS.intersection(tags)), "tags": tags,
+        "is_visual_novel": visual_novel_genre or bool(VISUAL_NOVEL_TAGS.intersection(tags)),
     }
+
+
+def _prioritize_games(session, candidates):
+    visual_novels = []
+    for period, url, title, description in candidates:
+        try:
+            game = _read_game(session, url, title, description)
+        except requests.RequestException as error:
+            if error.response is not None and error.response.status_code == 429:
+                raise
+            logger.warning("Skipping unavailable game page")
+            continue
+        if not game["adult_tags"]:
+            logger.info("Skipping game without an adult tag: %s", url)
+            continue
+        if game["is_visual_novel"]:
+            visual_novels.append((period, game))
+        else:
+            yield period, game
+    yield from visual_novels
 
 
 def _format_hashtags(source_tags):
@@ -312,29 +377,18 @@ async def main():
             target_chat = channel_id
         else:
             raise SystemExit("TELEGRAM_GAMES_CHANNEL_ID must be a numeric channel ID or @username.")
-    feed_url = os.environ.get("GAMES_FEED_URL") or DEFAULT_FEED_URL
-    if not _is_https_host(feed_url, ("itch.io",)):
-        raise ValueError("GAMES_FEED_URL must be an HTTPS itch.io RSS feed")
-
-    history = load_all_state(strict=True).get(HISTORY_FILE, []) if publish else []
+    state = load_all_state(strict=True) if publish else {}
+    history = state.get(HISTORY_FILE, [])
     if not isinstance(history, list):
         raise ValueError("The game post history is not a list")
+    rotation = state.get(ROTATION_FILE, {})
+    next_period = rotation.get("next") if isinstance(rotation, dict) else None
+    feeds = _game_feeds(os.environ.get("GAMES_FEED_URL", "").strip(), next_period)
 
     with requests.Session() as session:
         try:
-            candidates = ((url, title, description) for url, title, description in _feed_games(session, feed_url)
-                          if url not in history)
-            for url, title, description in islice(candidates, MAX_CANDIDATES):
-                try:
-                    game = _read_game(session, url, title, description)
-                except requests.RequestException as error:
-                    if error.response is not None and error.response.status_code == 429:
-                        raise
-                    logger.warning("Skipping unavailable game page")
-                    continue
-                if not game["adult_tags"]:
-                    logger.info("Skipping game without an adult tag: %s", url)
-                    continue
+            candidates = _game_candidates(session, feeds, history)
+            for period, game in _prioritize_games(session, candidates):
                 video = _download_video(session, game["video"])
                 image_choices = game["images"][1:] if video is not None else game["images"]
                 photos = _download_photos(session, image_choices)
@@ -349,6 +403,7 @@ async def main():
             logger.warning("Game post skipped: itch.io rate limit (HTTP 429); try a later run")
             return
 
+    logger.info("Selected game from itch.io feed: %s", period)
     caption = _format_caption(game)
     if not publish:
         logger.info("Preview (%s images, %s video):\n%s", len(photos), int(video is not None), caption)
@@ -359,13 +414,19 @@ async def main():
 
     async with Bot(bot_token) as bot:
         # Reserve before sending so a rerun does not duplicate an ambiguous Telegram response.
-        if not save_all_state({HISTORY_FILE: (history + [game["url"]])[-1000:]}):
+        reservation = {HISTORY_FILE: (history + [game["url"]])[-1000:]}
+        previous = {HISTORY_FILE: history}
+        if period in GAME_FEED_PERIODS:
+            index = (GAME_FEED_PERIODS.index(period) + 1) % len(GAME_FEED_PERIODS)
+            reservation[ROTATION_FILE] = {"next": GAME_FEED_PERIODS[index]}
+            previous[ROTATION_FILE] = {"next": next_period if next_period in GAME_FEED_PERIODS else "all"}
+        if not save_all_state(reservation):
             raise RuntimeError("Could not reserve the game in Gist")
         try:
             await _publish(bot, target_chat, caption, photos, video)
         except (BadRequest, Forbidden):
             # Telegram confirmed that it rejected the post, so it is safe to retry later.
-            if not save_all_state({HISTORY_FILE: history}):
+            if not save_all_state(previous):
                 logger.error("Could not release the rejected game post reservation")
             raise
     logger.info("Published game: %s (%s images, %s video)", game["url"], len(photos), int(video is not None))
