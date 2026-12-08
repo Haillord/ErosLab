@@ -239,8 +239,7 @@ def steam_items(session, history):
         title_node = link.select_one(".title")
         title = title_node.get_text(" ", strip=True) if title_node else (app[2] or "").replace("_", " ")
         if title:
-            game = _item(url, title, f"Игра отмечена тегом {steam_tag} в списке ближайших релизов Steam.",
-                         tags=("steam", steam_tag.lower().replace(" ", "-")))
+            game = _item(url, title, tags=("steam", steam_tag.lower().replace(" ", "-")))
             game["is_visual_novel"] = STEAM_VISUAL_NOVEL_TAG in tag_ids
             game["steam_app_id"] = app[1]
             yield game
@@ -268,12 +267,17 @@ def steam_app_media(session, app_id):
         hls = movie.get("hls_h264") or ""
         if _host_is(hls, STEAM_CDN_HOSTS) and urlsplit(hls).path.endswith(".m3u8"):
             streams.append(hls)
+    description = (
+        _plain(data.get("short_description"))
+        or _plain(data.get("about_the_game"))
+        or _plain(data.get("detailed_description"))
+    )
     return {
         "screenshots": [[url] for url in list(screenshots)[:6]],
         "cover": [[cover]] if _host_is(cover, STEAM_CDN_HOSTS) else [],
         "direct_videos": list(dict.fromkeys(direct_videos)),
         "streams": streams,
-        "description": _plain(data.get("short_description")),
+        "description": description,
     }
 
 
