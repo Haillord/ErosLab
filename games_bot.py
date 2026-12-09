@@ -421,10 +421,11 @@ def _prepare_youtube_trailer(url):
         return None
 
     logger.info("Downloading YouTube trailer: id=%s", video_id)
+    downloader_python = os.environ.get("GAMES_YT_DLP_PYTHON") or sys.executable
     try:
         with tempfile.TemporaryDirectory(prefix="eroslab-trailer-") as directory:
             download = subprocess.run(
-                [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-playlist", "--no-progress", "--no-simulate",
+                [downloader_python, "-m", "yt_dlp", "--ignore-config", "--no-playlist", "--no-progress", "--no-simulate",
                  "--js-runtimes", "node", "--socket-timeout", "10", "--retries", "1",
                  "--fragment-retries", "1", "--max-filesize", "150M",
                  "-f", "bv*[height<=1080]+ba/b[height<=1080]", "--merge-output-format", "mkv",

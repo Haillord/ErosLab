@@ -31,7 +31,11 @@ jobs:
           package-manager-cache: false
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt 'yt-dlp[default]'
+          pip install -r requirements.txt
+          # Keep yt-dlp's newer requests dependency separate from the bot.
+          python -m venv "$RUNNER_TEMP/eroslab-yt-dlp"
+          "$RUNNER_TEMP/eroslab-yt-dlp/bin/python" -m pip install 'yt-dlp[default]'
+          echo "GAMES_YT_DLP_PYTHON=$RUNNER_TEMP/eroslab-yt-dlp/bin/python" >> "$GITHUB_ENV"
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends ffmpeg
