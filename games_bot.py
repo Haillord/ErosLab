@@ -361,12 +361,56 @@ def _download_photos(session, image_choices):
     return photos
 
 
+def _telegram_video_fields(video):
+    fields = {}
+    path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as file:
+            path = file.name
+            file.write(video.getbuffer())
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height:stream_side_data=rotation:format=duration", "-of", "json", path],
+            capture_output=True, check=True, timeout=10,
+        )
+        metadata = json.loads(probe.stdout)
+        stream = next(iter(metadata.get("streams", [])), {})
+        width, height = stream.get("width", 0), stream.get("height", 0)
+        if any(abs(data.get("rotation", 0)) % 180 == 90 for data in stream.get("side_data_list", [])):
+            width, height = height, width
+        if width and height:
+            fields.update(width=width, height=height)
+        duration = float(metadata.get("format", {}).get("duration") or 0)
+        if duration > 0:
+            fields["duration"] = max(1, round(duration))
+        seek = min(3.0, duration * 0.1)
+        preview = subprocess.run(
+            ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{seek:.3f}", "-i", path,
+             "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=640:640:force_original_aspect_ratio=decrease",
+             "-q:v", "3", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"],
+            capture_output=True, check=True, timeout=10,
+        )
+        if preview.stdout.startswith(b"\xff\xd8"):
+            cover = BytesIO(preview.stdout)
+            cover.name = "cover.jpg"
+            fields["cover"] = cover
+        logger.info("Telegram video metadata: %sx%s, duration=%s, cover=%s",
+                    fields.get("width"), fields.get("height"), fields.get("duration"), "cover" in fields)
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as error:
+        logger.warning("Could not prepare all Telegram video metadata: %s", type(error).__name__)
+    finally:
+        if path is not None:
+            os.unlink(path)
+    return fields
+
+
 async def _publish(bot, channel_id, caption, photos, video=None):
     from telegram import InputMediaPhoto, InputMediaVideo
 
+    video_fields = _telegram_video_fields(video) if video is not None else {}
     if video is not None and not photos:
         await bot.send_video(chat_id=channel_id, video=video, caption=caption, parse_mode="HTML",
-                             supports_streaming=True, write_timeout=60)
+                             supports_streaming=True, write_timeout=60, **video_fields)
         return
     if video is None and len(photos) == 1:
         await bot.send_photo(chat_id=channel_id, photo=photos[0], caption=caption, parse_mode="HTML")
@@ -377,7 +421,7 @@ async def _publish(bot, channel_id, caption, photos, video=None):
 
     album = [InputMediaPhoto(media=photo) for photo in photos]
     if video is not None:
-        album.insert(0, InputMediaVideo(media=video, supports_streaming=True))
+        album.insert(0, InputMediaVideo(media=video, supports_streaming=True, **video_fields))
     await bot.send_media_group(chat_id=channel_id, media=album, caption=caption, parse_mode="HTML", write_timeout=60)
 
 
