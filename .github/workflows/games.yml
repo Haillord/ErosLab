@@ -46,6 +46,9 @@ jobs:
           GIST_ID: ${{ secrets.GIST_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_GAMES_CHANNEL_ID: ${{ secrets.TELEGRAM_GAMES_CHANNEL_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          AI_PROVIDER: groq
+          GROQ_MODEL: qwen/qwen3.8-27b
           GAMES_FEED_URL: ${{ vars.GAMES_FEED_URL }}
           GAMES_YOUTUBE_CHANNELS: ${{ vars.GAMES_YOUTUBE_CHANNELS }}
           GAMES_COSPLAY_ACCOUNTS: ${{ vars.GAMES_COSPLAY_ACCOUNTS }}
