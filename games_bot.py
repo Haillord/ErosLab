@@ -349,7 +349,7 @@ def _download_photos(session, image_choices):
     return photos
 
 
-def _telegram_video_fields(video):
+def _telegram_video_fields(video, *, in_album):
     fields = {}
     path = None
     try:
@@ -372,18 +372,23 @@ def _telegram_video_fields(video):
         if duration > 0:
             fields["duration"] = max(1, round(duration))
         seek = min(3.0, duration * 0.1)
+        # python-telegram-bot 21.11.1 can attach thumbnails, but not covers, inside albums.
+        preview_edge = 320 if in_album else 640
         preview = subprocess.run(
             ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{seek:.3f}", "-i", path,
-             "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=640:640:force_original_aspect_ratio=decrease",
+             "-map", "0:v:0", "-frames:v", "1", "-vf",
+             f"scale={preview_edge}:{preview_edge}:force_original_aspect_ratio=decrease",
              "-q:v", "3", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"],
             capture_output=True, check=True, timeout=10,
         )
-        if preview.stdout.startswith(b"\xff\xd8"):
-            cover = BytesIO(preview.stdout)
-            cover.name = "cover.jpg"
-            fields["cover"] = cover
-        logger.info("Telegram video metadata: %sx%s, duration=%s, cover=%s",
-                    fields.get("width"), fields.get("height"), fields.get("duration"), "cover" in fields)
+        preview_field = "thumbnail" if in_album else "cover"
+        if preview.stdout.startswith(b"\xff\xd8") and (not in_album or len(preview.stdout) < 200_000):
+            preview_file = BytesIO(preview.stdout)
+            preview_file.name = f"{preview_field}.jpg"
+            fields[preview_field] = preview_file
+        logger.info("Telegram video metadata: %sx%s, duration=%s, %s=%s",
+                    fields.get("width"), fields.get("height"), fields.get("duration"),
+                    preview_field, preview_field in fields)
     except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as error:
         logger.warning("Could not prepare all Telegram video metadata: %s", type(error).__name__)
     finally:
@@ -395,7 +400,7 @@ def _telegram_video_fields(video):
 async def _publish(bot, channel_id, caption, photos, video=None):
     from telegram import InputMediaPhoto, InputMediaVideo
 
-    video_fields = _telegram_video_fields(video) if video is not None else {}
+    video_fields = _telegram_video_fields(video, in_album=bool(photos)) if video is not None else {}
     if video is not None and not photos:
         await bot.send_video(chat_id=channel_id, video=video, caption=caption, parse_mode="HTML",
                              supports_streaming=True, write_timeout=60, **video_fields)
