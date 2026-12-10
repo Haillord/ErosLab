@@ -1302,7 +1302,7 @@ async def main():
             f"target={IMAGE_PACK_SIZE}, built={len(image_pack)}, use_pack={use_image_pack}"
         )
 
-    caption_image_data = None
+    caption_image_data = data if not is_video else None
     video_frame_count = 0
     if is_video and data:
         caption_image_data, video_frame_count = get_video_vision_image(data, meta["duration"])

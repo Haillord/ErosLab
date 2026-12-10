@@ -650,34 +650,31 @@ def _call_ai_vision(
         return None
 
     def _prepare_image_url(raw_data=None, raw_url=None):
-        prepared_url = raw_url
-        if not prepared_url and raw_data:
-            prepared_url = _build_image_data_url(raw_data)
-        if not prepared_url or not raw_data:
-            return prepared_url
+        if not raw_data:
+            return raw_url
+        prepared_url = _build_image_data_url(raw_data)
         try:
             from io import BytesIO
             from PIL import Image
 
-            img = Image.open(BytesIO(raw_data))
-            w, h = img.size
-            if w > 1024 or h > 1024:
-                ratio = min(1024 / w, 1024 / h)
-                img = img.resize((int(w * ratio), int(h * ratio)), Image.Resampling.LANCZOS)
-                out = BytesIO()
-                img.save(out, format="JPEG", quality=85)
-                resized_url = _build_image_data_url(out.getvalue())
-                if resized_url:
-                    prepared_url = resized_url
-        except Exception:
-            pass
-        return prepared_url
+            with Image.open(BytesIO(raw_data)) as img:
+                if max(img.size) > 1024 or prepared_url is None:
+                    img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                    out = BytesIO()
+                    img.convert("RGB").save(out, format="JPEG", quality=85)
+                    prepared_url = _build_image_data_url(out.getvalue()) or prepared_url
+        except ImportError:
+            return prepared_url or raw_url
+        except (OSError, ValueError, Image.DecompressionBombError):
+            logger.debug("Vision image resize failed")
+        return prepared_url or raw_url
 
     primary_url = _prepare_image_url(raw_data=image_data, raw_url=image_url)
 
     if not primary_url:
         logger.info("Vision skipped: no usable photo URL or video frame")
         return None
+    logger.info("Vision image input: %s", "inline bytes" if primary_url.startswith("data:") else "remote URL")
 
     secondary_url = _prepare_image_url(raw_data=secondary_image_data, raw_url=secondary_image_url)
 
