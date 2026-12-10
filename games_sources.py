@@ -76,6 +76,24 @@ MOD_FEATURE = re.compile(
     r"missions?|locations?|levels?))\b", re.IGNORECASE,
 )
 MOD_MINOR = re.compile(r"\b(hot[- ]?fix|minor update|bugfix|trainer|save editor)\b", re.IGNORECASE)
+NEXUS_TECHNICAL_CATEGORY = re.compile(
+    r"user interface|utilities|modding tools|modders['’]? resources(?: and tutorials)?|"
+    r"translations|patches|bug fixes",
+    re.IGNORECASE,
+)
+NEXUS_TECHNICAL_TITLE = re.compile(
+    r"\b(?:frameworks?|script extender|script library|modders['’]? resources?|compatibility patch(?:es)?|"
+    r"load order (?:tool|manager|sorter)|(?:icon|thumbnail)[- ](?:generator|forge|replacer)|"
+    r"(?:pose|animation|outfit|skin|hud|menu)[- ]icons?)\b",
+    re.IGNORECASE,
+)
+NEXUS_TECHNICAL_SUMMARY = re.compile(
+    r"^(?:(?:this mod is|provides)\s+)?(?:an?\s+)?(?:"
+    r"framework|script library|modders['’]? resource|compatibility patch|"
+    r"(?:skse\s+)?plugin\b[^.!?]{0,110}\b(?:generates?|renders?|replaces?)\b[^.!?]{0,90}"
+    r"\b(?:icons?|thumbnails?|menus?))\b",
+    re.IGNORECASE,
+)
 CHANNEL_TOPIC = re.compile(
     r"🔞|(?<!\w)(?:18\s*\+|(?:nsfw|hentai|eroge|erotic|lewd\w*|"
     r"adult[- ]only|adult[- ]content|sexual[- ]content|nudity|fan[- ]?service|"
@@ -514,6 +532,15 @@ def moddb_items(session, history):
             continue
 
 
+def _nexus_is_technical(title, category, summary):
+    return bool(
+        MOD_MINOR.search(title)
+        or NEXUS_TECHNICAL_CATEGORY.fullmatch(category)
+        or NEXUS_TECHNICAL_TITLE.search(title)
+        or NEXUS_TECHNICAL_SUMMARY.match(summary)
+    )
+
+
 def nexus_mod_items(session, history):
     seen = set(history)
     for days in (7, 30):
@@ -540,19 +567,22 @@ def nexus_mod_items(session, history):
         for mod in nodes:
             game = mod["game"]
             domain, mod_id = game["domainName"], mod["modId"]
-            name, category = _plain(mod["name"]), (mod.get("modCategory") or {}).get("name", "")
+            name = _plain(mod["name"])
             if (
                 mod.get("adultContent") is not True or not _fresh(_dated(mod["createdAt"]), days)
                 or mod["endorsements"] < 5 or not name
                 or not re.fullmatch(r"[a-z0-9-]+", domain)
-                or MOD_MINOR.search(name)
-                or re.fullmatch(r"utilities|modders resources|translations|patches|bug fixes", category, re.IGNORECASE)
             ):
                 continue
             url = f"https://www.nexusmods.com/{domain}/mods/{mod_id}"
             if url in seen:
                 continue
-            item = _item(url, f"{name} · {game['name']}", _plain(mod.get("summary")),
+            category = ((mod.get("modCategory") or {}).get("name") or "").strip()
+            summary = _plain(mod.get("summary"))
+            if _nexus_is_technical(name, category, summary):
+                logger.info("Skipping technical Nexus mod: %s", url)
+                continue
+            item = _item(url, f"{name} · {game['name']}", summary,
                          [mod.get("pictureUrl") or mod.get("thumbnailUrl")], ("mods", "nexus-mods", "adult-content"))
             if item["images"]:
                 seen.add(url)
