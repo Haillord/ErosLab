@@ -263,7 +263,7 @@ def _game_caption_body(game):
     system = GAME_CAPTION_PROMPT
     if "steam_app_id" in game:
         system += "\n\nИгнорируй теги Steam, место в каталоге и сам факт появления в списке релизов."
-    elif game.get("external") and game.get("source_label") != "ModDB":
+    elif game.get("external") and game.get("source_label") not in {"ModDB", "Nexus Mods"}:
         system = (
             "Напиши до трёх коротких предложений на русском для ErosLab Games. "
             "Начни с цепляющей детали и своими словами расскажи, что произошло или что показал автор. "

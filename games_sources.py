@@ -1,5 +1,6 @@
 """Public discovery sources for the ErosLab Games post pool."""
 
+import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,25 @@ STEAM_CDN_HOSTS = ("steamstatic.com", "akamaihd.net")
 GEMATSU_FEED = "https://www.gematsu.com/feed"
 UNREAL_FEED = "https://forums.unrealengine.com/c/community/showcase/154.rss"
 MODDB_FEEDS = ("https://rss.moddb.com/headlines/feed/rss.xml", "https://rss.moddb.com/news/feed/rss.xml")
+NEXUS_GRAPHQL = "https://api.nexusmods.com/v2/graphql"
+NEXUS_MODS_QUERY = """
+query RecentAdultMods($filter: ModsFilter) {
+  mods(filter: $filter, count: 30, sort: [
+    { endorsements: { direction: DESC } },
+    { downloads: { direction: DESC } }
+  ]) {
+    nodes {
+      adultContent createdAt modId name summary pictureUrl thumbnailUrl endorsements
+      game { domainName name }
+      modCategory { name }
+    }
+  }
+}
+"""
+ORZGK_PRODUCTS = "https://www.orzgk.com/wp-json/wc/store/v1/products"
+# OrzGK's published OStatus taxonomy: open pre-order and the adult product features.
+ORZGK_PREORDER = 10029
+ORZGK_ADULT_FEATURES = (10128, 10125, 10269)
 SMILEGATE_NEWS = "https://newsroom.smilegate.com/bbs/board.php?bo_table=eng"
 GOOD_SMILE_STORE = "https://www.goodsmile.com/en"
 BLUESKY_FEED = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed"
@@ -65,11 +85,13 @@ MEDIA_DOMAINS = (
     "steamstatic.com", "akamaihd.net", "gematsu.com", "unrealengine.com",
     "epicgames.com", "goodsmile.com", "goodsmile.info", "smilegate.com",
     "ytimg.com", "bsky.app", "moddb.com", "itch.io", "itch.zone", "d3kjluh73b9h9o.cloudfront.net",
+    "nexusmods.com", "orzgk.com",
 )
 ARTICLE_VIDEO_HOSTS = (
     "steampowered.com", "steamcommunity.com", "gematsu.com", "unrealengine.com",
     "goodsmile.com", "smilegate.com", "moddb.com",
 )
+logger = logging.getLogger(__name__)
 
 
 def _host_is(url, domains):
@@ -334,6 +356,59 @@ def merch_items(session):
         yield _page_item(session, f"https://www.goodsmile.com/en/product/{match[1]}", tags=("figures",))
 
 
+def orzgk_items(session, history):
+    cutoff = datetime.now(timezone.utc) - timedelta(days=14)
+    seen = set(history)
+    for feature in ORZGK_ADULT_FEATURES:
+        try:
+            response = session.get(ORZGK_PRODUCTS, params={
+                "after": cutoff.strftime("%Y-%m-%dT%H:%M:%S"),
+                "date_column": "date_gmt",
+                "order": "desc",
+                "orderby": "date",
+                "per_page": 40,
+                "_unstable_tax_ostatus": f"{ORZGK_PREORDER},{feature}",
+                "_unstable_tax_ostatus_operator": "and",
+            }, timeout=10)
+            response.raise_for_status()
+            products = response.json()
+        except requests.HTTPError as error:
+            if error.response is not None and error.response.status_code == 429:
+                raise
+            logger.warning("Skipping OrzGK product group: %s", error)
+            continue
+        except (requests.RequestException, ValueError) as error:
+            logger.warning("Skipping unavailable OrzGK product group: %s", type(error).__name__)
+            continue
+
+        for product in products:
+            title = _plain(product.get("name"))
+            url = product.get("permalink") or ""
+            if not title or not _host_is(url, ("orzgk.com",)) or not product.get("is_in_stock"):
+                continue
+            path = urlsplit(url).path.rstrip("/")
+            if not re.fullmatch(r"/product/[^/]+", path):
+                continue
+            url = f"https://www.orzgk.com{path}/"
+            if url in seen:
+                continue
+            categories = product.get("categories") or ()
+            if not any(
+                urlsplit(category.get("link") or "").path.startswith("/product-category/from/video-game/")
+                or GAME_MERCH.search(_plain(category.get("name")))
+                or re.fullmatch(r"pok[eé]mon|five nights at freddy.s|fnaf", _plain(category.get("name")), re.IGNORECASE)
+                for category in categories
+            ):
+                continue
+            detail = " ".join(_plain(product.get(field)) for field in ("short_description", "description")).strip()
+            description = f"Открыт предзаказ на {title}. {detail}"
+            item = _item(url, title, description, [image.get("src") for image in product.get("images") or ()],
+                         ("figures", "pre-order", "adult-content"))
+            if item["images"]:
+                seen.add(url)
+                yield item
+
+
 def moddb_items(session, history):
     seen = set(history)
     for feed_url in MODDB_FEEDS:
@@ -355,6 +430,53 @@ def moddb_items(session, history):
                 raise
         except (requests.RequestException, ElementTree.ParseError):
             continue
+
+
+def nexus_mod_items(session, history):
+    headers = {"Application-Name": "ErosLab Games", "Application-Version": "1.0"}
+    seen = set(history)
+    for days in (7, 30):
+        earliest = datetime.now(timezone.utc) - timedelta(days=days)
+        filters = {
+            "adultContent": [{"value": True, "op": "EQUALS"}],
+            "createdAt": [{"value": str(int(earliest.timestamp())), "op": "GTE"}],
+            "endorsements": [{"value": 5, "op": "GTE"}],
+        }
+        response = session.post(
+            NEXUS_GRAPHQL, headers=headers,
+            json={"query": NEXUS_MODS_QUERY, "variables": {"filter": filters}},
+            timeout=10, allow_redirects=False,
+        )
+        response.raise_for_status()
+        if response.status_code != 200:
+            logger.warning("Skipping Nexus Mods: unexpected HTTP %s", response.status_code)
+            return
+        result = response.json()
+        if result.get("errors"):
+            logger.warning("Skipping Nexus Mods: API rejected the adult mod search")
+            return
+        nodes = ((result.get("data") or {}).get("mods") or {}).get("nodes") or []
+        for mod in nodes:
+            game = mod["game"]
+            domain, mod_id = game["domainName"], mod["modId"]
+            name, category = _plain(mod["name"]), (mod.get("modCategory") or {}).get("name", "")
+            if (
+                mod.get("adultContent") is not True or not _fresh(_dated(mod["createdAt"]), days)
+                or mod["endorsements"] < 5 or not name
+                or not re.fullmatch(r"[a-z0-9-]+", domain)
+                or MOD_MINOR.search(name)
+                or re.fullmatch(r"utilities|modders resources|translations|patches|bug fixes", category, re.IGNORECASE)
+            ):
+                continue
+            url = f"https://www.nexusmods.com/{domain}/mods/{mod_id}"
+            if url in seen:
+                continue
+            item = _item(url, f"{name} · {game['name']}", _plain(mod.get("summary")),
+                         [mod.get("pictureUrl") or mod.get("thumbnailUrl")], ("mods", "nexus-mods", "adult-content"))
+            if item["images"]:
+                seen.add(url)
+                item["source_label"] = "Nexus Mods"
+                yield item
 
 
 def youtube_items(session):
@@ -410,7 +532,9 @@ def external_game_sources(session, history):
         "gematsu": lambda: _rss_items(session, GEMATSU_FEED, ("gematsu.com",), ("gaming-news",), ANNOUNCEMENT),
         "unreal": lambda: _rss_items(session, UNREAL_FEED, ("unrealengine.com",), ("unreal-engine",), days=7),
         "moddb": lambda: moddb_items(session, history),
+        "nexus": lambda: nexus_mod_items(session, history),
         "merch": lambda: merch_items(session),
+        "orzgk": lambda: orzgk_items(session, history),
         "youtube": lambda: youtube_items(session),
         "cosplay": lambda: cosplay_items(session),
     }
