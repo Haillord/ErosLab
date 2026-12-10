@@ -553,7 +553,7 @@ def _completion_text(data, stage):
     if text.lower().startswith(("i can't", "i cannot", "i’m sorry", "i'm sorry", "извините", "я не могу")):
         logger.info("%s skipped: model returned a refusal in plain text", stage)
         return None
-    logger.info("%s completion received: characters=%s", stage, len(text))
+    logger.info("%s completion received: characters=%s finish_reason=%s", stage, len(text), finish)
     return text
 
 
