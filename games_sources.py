@@ -113,6 +113,30 @@ GAME_MERCH = re.compile(
     r"nendoroid (?:david|lucy|rebecca))\b", re.IGNORECASE,
 )
 COSPLAY_MARKER = re.compile(r"cosplay|коспле(?:й|я)|コスプレ", re.IGNORECASE)
+COSPLAY_GENERIC_GAME = re.compile(
+    r"video[\s_-]*games?|(?:gaming|game|videogame)[\s_-]*cosplay|"
+    r"девушка из игры|персонаж из игры|игровой косплей", re.IGNORECASE,
+)
+COSPLAY_GAME_NAMES = {
+    "adawong": "Resident Evil", "jillvalentine": "Resident Evil", "leonkennedy": "Resident Evil",
+    "residentevil": "Resident Evil", "biohazard": "Resident Evil",
+    "bluearchive": "Blue Archive", "genshin": "Genshin Impact", "genshinimpact": "Genshin Impact",
+    "honkai": "Honkai", "honkaistarrail": "Honkai: Star Rail", "nikke": "NIKKE",
+    "nierautomata": "NieR: Automata", "nier": "NieR", "zenlesszonezero": "Zenless Zone Zero",
+    "stellarblade": "Stellar Blade", "evelynchevalier": "Zenless Zone Zero",
+    "wutheringwaves": "Wuthering Waves", "arknights": "Arknights",
+    "cyberpunk": "Cyberpunk", "cyberpunk2077": "Cyberpunk 2077",
+    "baldursgate": "Baldur’s Gate", "bg3": "Baldur’s Gate 3",
+    "tifalockhart": "Final Fantasy VII", "aerithgainsborough": "Final Fantasy VII",
+    "ffvii": "Final Fantasy VII", "ffxiv": "Final Fantasy XIV",
+    "leagueoflegends": "League of Legends", "marvelrivals": "Marvel Rivals",
+    "eldenring": "Elden Ring", "darksouls": "Dark Souls", "worldofwarcraft": "World of Warcraft",
+    "streetfighter": "Street Fighter", "mortalkombat": "Mortal Kombat", "deadoralive": "Dead or Alive",
+    "devilmaycry": "Devil May Cry", "trailsofcoldsteel": "Trails of Cold Steel",
+    "fnaf": "Five Nights at Freddy’s", "sonicthehedgehog": "Sonic the Hedgehog",
+    "tombraider": "Tomb Raider", "laracroft": "Tomb Raider", "metalgear": "Metal Gear",
+    "silenthill": "Silent Hill", "thelastofus": "The Last of Us", "lifeisstrange": "Life is Strange",
+}
 GAME_COSPLAY_SUBJECT = re.compile(
     r"(?<!\w)(?:video[\s_-]*games?|(?:gaming|game|videogame)[\s_-]*cosplay|"
     r"resident[\s_-]*evil|biohazard|ada[\s_-]*wong|jill[\s_-]*valentine|leon[\s_-]*kennedy|re[23456789]|"
@@ -635,6 +659,19 @@ def youtube_items(session):
             yield item
 
 
+def _cosplay_game_name(matches):
+    for match in matches:
+        if COSPLAY_GENERIC_GAME.fullmatch(match):
+            continue
+        key = re.sub(r"[^a-z0-9]", "", match.casefold())
+        if re.fullmatch(r"re[2-9]", key):
+            return f"Resident Evil {key[-1]}"
+        if re.fullmatch(r"dmc[345]", key):
+            return f"Devil May Cry {key[-1]}"
+        return COSPLAY_GAME_NAMES.get(key) or re.sub(r"[\s_-]+", " ", match).title()
+    return ""
+
+
 def cosplay_items(session, history=()):
     accounts = dict.fromkeys(
         account.strip() for account in os.environ.get("GAMES_COSPLAY_ACCOUNTS", "").split(",")
@@ -691,7 +728,8 @@ def cosplay_items(session, history=()):
             text = record.get("text", "")
             topics = " ".join((text, *(record.get("tags") or []), *descriptions))
             topics = re.sub(r"https?://\S+", " ", topics)
-            if not GAME_COSPLAY_SUBJECT.search(topics):
+            game_matches = [match.group() for match in GAME_COSPLAY_SUBJECT.finditer(topics)]
+            if not game_matches:
                 continue
             if params.get("actor") and not COSPLAY_MARKER.search(topics):
                 continue
@@ -701,13 +739,15 @@ def cosplay_items(session, history=()):
                 continue
 
             detail = " ".join(re.sub(r"https?://\S+|#\w+", "", text).split())
-            title = f"Косплей от {author.get('displayName') or handle}"
+            creator = author.get("displayName") or handle
+            title = f"Косплей от {creator}"
             if detail:
                 title += f" · {detail[:60]}"
-            description = text or " ".join(part for part in descriptions if part)
-            item = _item(url, title, description, images, ("cosplay",), video=video)
+            item = _item(url, title, topics, images, ("cosplay",), video=video)
             if item["images"] or item["video"]:
                 item["is_game_cosplay"] = True
+                item["cosplay_author"] = creator
+                item["cosplay_game"] = _cosplay_game_name(game_matches)
                 item["cover_url"] = images[0] if video and images else None
                 seen_urls.add(url)
                 seen_uris.add(uri)
