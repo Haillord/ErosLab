@@ -480,10 +480,11 @@ async def _publish(bot, channel_id, caption, media):
         kind, data = media[0]
         if kind != "photo":
             await bot.send_video(chat_id=channel_id, video=data, caption=caption, parse_mode="HTML",
-                                 supports_streaming=True, write_timeout=60,
+                                 supports_streaming=True, write_timeout=60, read_timeout=60,
                                  **_telegram_video_fields(data, in_album=False))
         else:
-            await bot.send_photo(chat_id=channel_id, photo=data, caption=caption, parse_mode="HTML")
+            await bot.send_photo(chat_id=channel_id, photo=data, caption=caption, parse_mode="HTML",
+                                 write_timeout=60, read_timeout=60)
         return
 
     album = []
@@ -493,7 +494,8 @@ async def _publish(bot, channel_id, caption, media):
                                          **_telegram_video_fields(data, in_album=True)))
         else:
             album.append(InputMediaPhoto(media=data))
-    await bot.send_media_group(chat_id=channel_id, media=album, caption=caption, parse_mode="HTML", write_timeout=60)
+    await bot.send_media_group(chat_id=channel_id, media=album, caption=caption, parse_mode="HTML",
+                               write_timeout=60, read_timeout=60)
 
 
 def _title_key(title):
@@ -806,7 +808,7 @@ async def main():
         return
 
     from telegram import Bot
-    from telegram.error import BadRequest, Forbidden
+    from telegram.error import BadRequest, Forbidden, TimedOut
 
     async with Bot(bot_token) as bot:
         # Reserve before sending so a rerun does not duplicate an ambiguous Telegram response.
@@ -823,6 +825,9 @@ async def main():
             raise RuntimeError("Could not reserve the game in Gist")
         try:
             await _publish(bot, target_chat, caption, media)
+        except TimedOut:
+            logger.error("Telegram timed out for %s; publication unconfirmed, keeping its reservation", game["url"])
+            raise
         except (BadRequest, Forbidden):
             # Telegram confirmed that it rejected the post, so it is safe to retry later.
             if not save_all_state(previous):
