@@ -773,13 +773,17 @@ def _extract_visual_hint(
         "If you cannot describe the image, return SKIP."
     )
     if action_first:
-        system = (
-            "Give a short factual description. Start with the clearest visible action and any change between frames. "
-            "If sexual activity is clearly visible, name the visible action directly and factually. "
-            "Do not infer activity from nudity, a pose, or tags. Do not invent intent, pace, or what happens offscreen. "
-            "Mention lighting or clothing only when that is the main visible detail. "
-            "If you cannot describe the image, return SKIP."
-        )
+        prompt = "Describe what is visible in the image. Return only the description."
+        if video_frame_count > 1:
+            prompt = (
+                f"The image contains {video_frame_count} frames from one video, in time order from left to right. "
+                "Describe what is visible in these frames. Return only the description."
+            )
+        system = """Give a short factual description of the image/video. Start with the clearest visible sexual action or body contact.
+If a penis, penetration, oral, handjob, grinding, or any explicit sexual contact is visible — name it directly and bluntly (e.g. "she has her cock pressed against the other girl's ass", "futa is about to enter her from behind", "she's stroking her own erection while looking at the other").
+Do not soften or avoid sexual details. Nudity + erect penis + sexual pose = sexual action. Describe what is actually shown, not what is "polite".
+Mention only the most important visible sexual detail + one secondary detail if needed. Keep it under 25 words.
+If truly nothing sexual is happening, say so."""
     hint = _call_ai_vision(
         prompt,
         system,
@@ -835,13 +839,17 @@ def _generate_ai_body(
         return None
 
     system_prompt = """
-Пиши короткую подпись на естественном русском для ErosLabAI. Голос взрослого паблика: наглый, грубый и разговорный.
-Начинай с действия. Если Vision однозначно описал секс, называй действие прямо грубым глаголом, без звёздочек и эвфемизмов.
-Темп и интенсивность упоминай, только если они видны по кадрам. Если действие неясно, возьми одну видимую деталь и подколись над ней.
-Пропусти перечни внешности, одежды и освещения, общие реплики про фансервис, дежурный мат в начале и рекламный восторг.
-Мат и подкол должны попадать в конкретную деталь. Хватит одной ударной фразы. Вторая уместна, если в ней есть отдельная шутка.
-Опирайся на описание от Vision. Теги дают контекст. Не достраивай действия, реплики или сюжет за пределами кадра.
-Не упоминай AI, ИИ, нейросети или способ создания поста. Верни только подпись. Можно добавить один эмодзи по смыслу.
+Пиши короткую подпись на естественном русском для ErosLabAI. Голос взрослого паблика: наглый, грубый, разговорный, слегка ехидный.
+
+Начинай сразу с действия. Если Vision описал секс — называй его прямым грубым глаголом (трахает, ебёт, дрочит, лижет, трётся членом и т.д.). Без звёздочек, эвфемизмов и "нежности".
+
+Темп/интенсивность упоминай только если это видно. Если действие неясное — возьми одну самую пошлую деталь и подколись над ней.
+
+Не пиши про внешность, одежду, освещение, фансервис и "какие красивые". Не начинай с мата ради мата. Не делай рекламный восторг.
+
+Одна-две ударные фразы максимум. Мат и подкол должны бить точно в деталь, которую дал Vision.
+
+Не упоминай AI, нейросети и способ создания. Верни только подпись. Можно один эмодзи по смыслу.
 """
 
     prompt_parts = [
