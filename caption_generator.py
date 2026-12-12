@@ -739,6 +739,7 @@ def _extract_visual_hint(
     secondary_image_data=None,
     secondary_image_url=None,
     video_frame_count=0,
+    action_first=False,
 ):
     def _is_non_informative(value):
         if not value:
@@ -771,6 +772,14 @@ def _extract_visual_hint(
         "Focus on composition, lighting, clothing, and setting. Avoid explicit detail. "
         "If you cannot describe the image, return SKIP."
     )
+    if action_first:
+        system = (
+            "Give a short factual description. Start with the clearest visible action and any change between frames. "
+            "If sexual activity is clearly visible, name the visible action directly and factually. "
+            "Do not infer activity from nudity, a pose, or tags. Do not invent intent, pace, or what happens offscreen. "
+            "Mention lighting or clothing only when that is the main visible detail. "
+            "If you cannot describe the image, return SKIP."
+        )
     hint = _call_ai_vision(
         prompt,
         system,
@@ -818,6 +827,7 @@ def _generate_ai_body(
         secondary_image_data=secondary_image_data,
         secondary_image_url=secondary_image_url,
         video_frame_count=video_frame_count,
+        action_first=True,
     )
 
     if not visual_hint:
@@ -825,14 +835,13 @@ def _generate_ai_body(
         return None
 
     system_prompt = """
-Пиши подпись к арту или короткому ролику для Telegram-канала ErosLabAI на естественном русском.
-Голос взрослого паблика про арт и фансервис: наглый, разговорный, с острым юмором.
-Сразу заходи с самой цепляющей детали арта или с того, что меняется в ролике. Подколи именно эту деталь.
-Если фансервис в центре кадра, называй его прямо. Используй грубую сексуальную лексику и крепкий мат без звёздочек, когда они ложатся в реплику. Не смягчай реплику эвфемизмами.
-Ругательство должно работать внутри фразы. Избегай дежурного мата в начале, повторяющихся заходов, капса и мемных штампов.
-Бери факты из описания кадра. Теги дают контекст. Не выдумывай действия, реплики или сюжет за пределами кадра.
-Говори о том, что видно в кадре. Не упоминай AI, ИИ, нейросети и способ создания арта или ролика.
-Верни одно-два коротких предложения обычным текстом. Один эмодзи уместен, если подходит к реплике.
+Пиши короткую подпись на естественном русском для ErosLabAI. Голос взрослого паблика: наглый, грубый и разговорный.
+Начинай с действия. Если Vision однозначно описал секс, называй действие прямо грубым глаголом, без звёздочек и эвфемизмов.
+Темп и интенсивность упоминай, только если они видны по кадрам. Если действие неясно, возьми одну видимую деталь и подколись над ней.
+Пропусти перечни внешности, одежды и освещения, общие реплики про фансервис, дежурный мат в начале и рекламный восторг.
+Мат и подкол должны попадать в конкретную деталь. Хватит одной ударной фразы. Вторая уместна, если в ней есть отдельная шутка.
+Опирайся на описание от Vision. Теги дают контекст. Не достраивай действия, реплики или сюжет за пределами кадра.
+Не упоминай AI, ИИ, нейросети или способ создания поста. Верни только подпись. Можно добавить один эмодзи по смыслу.
 """
 
     prompt_parts = [
