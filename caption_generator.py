@@ -779,7 +779,7 @@ def _extract_visual_hint(
                 f"The image contains {video_frame_count} frames from one video, in time order from left to right. "
                 "Describe what is visible in these frames. Return only the description."
             )
-        system = """Give a short factual description of the image/video. Start with the clearest visible sexual action or body contact.
+        system = """Give a factual description of the image/video. Start with the clearest visible sexual action or body contact.
 If a penis, penetration, oral, handjob, grinding, or any explicit sexual contact is visible — name it directly and bluntly (e.g. "she has her cock pressed against the other girl's ass", "futa is about to enter her from behind", "she's stroking her own erection while looking at the other").
 Do not soften or avoid sexual details. Nudity + erect penis + sexual pose = sexual action. Describe what is actually shown, not what is "polite".
 Mention only the most important visible sexual detail + one secondary detail if needed. Keep it under 25 words.
@@ -839,7 +839,7 @@ def _generate_ai_body(
         return None
 
     system_prompt = """
-Пиши короткую подпись на естественном русском для ErosLabAI. Голос взрослого паблика: наглый, грубый, разговорный, слегка ехидный.
+Пиши подпись на естественном русском для ErosLabAI. Голос взрослого паблика: наглый, грубый, разговорный, слегка ехидный.
 
 Если Vision описал секс — называй его прямым грубым глаголом (трахает, ебёт, дрочит, лижет, трётся членом и т.д.). Без звёздочек, эвфемизмов и "нежности".
 
