@@ -488,18 +488,28 @@ def _post_ai_request(stage, provider, url, headers, payload, attempt, attempts, 
                 details.append(f"upstream={upstream}")
             if metadata.get("reasons"):
                 details.append("input flagged by provider moderation")
-            if metadata.get("limit_source") in ("openrouter_guardrail_budget", "openrouter_workspace_budget",
-                                                "openrouter_key_limit"):
-                details.append(f"budget={metadata['limit_source']}")
+            limit_source = metadata.get("limit_source", "")
+            if isinstance(limit_source, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", limit_source):
+                details.append(f"limit_source={limit_source}")
+            if provider == "openrouter" and response.status_code == 503:
+                message = str(error.get("message", "")).lower()
+                if "no endpoints" in message or "no provider" in message:
+                    details.append("reason=no_eligible_endpoint")
+                elif "overload" in message or "capacity" in message:
+                    details.append("reason=provider_overloaded")
         except (ValueError, AttributeError):
             pass
-    if response.status_code == 429:
+    if not response.ok and provider == "openrouter":
+        generation_id = response.headers.get("X-Generation-Id", "")
+        if re.fullmatch(r"gen-[A-Za-z0-9_-]{1,100}", generation_id):
+            details.append(f"generation_id={generation_id}")
+    if response.status_code in {429, 503}:
         for header in ("Retry-After", "X-RateLimit-Remaining-Requests", "X-RateLimit-Remaining-Tokens",
                        "X-RateLimit-Remaining", "X-RateLimit-Reset-Requests", "X-RateLimit-Reset"):
             value = response.headers.get(header, "")
             if re.fullmatch(r"[0-9dhms.]{1,24}", value, re.ASCII):
                 details.append(f"{header}={value}")
-        if not details:
+        if response.status_code == 429 and not details:
             details.append("no rate-limit details returned")
 
     logger.log(logging.INFO if response.ok else logging.WARNING,
