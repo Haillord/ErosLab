@@ -9,6 +9,7 @@ import os
 import random
 import re
 import time
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -134,7 +135,10 @@ def _fetch_civitai_variation(base_params: dict, headers: dict, seen_ids: set) ->
 
     for page in range(1, max_pages + 1):
         request_url = next_page_url or "https://civitai.com/api/v1/images"
-        params = None if next_page_url else {**base_params, "limit": 100}
+        params = {**base_params, "limit": 100, "withTags": "true", "withMeta": "true"}
+        if next_page_url:
+            query = parse_qs(urlsplit(next_page_url).query)
+            params = {key: params[key] for key in ("withTags", "withMeta") if key not in query}
 
         try:
             r = _request_with_backoff(request_url, params=params, headers=headers)

@@ -8,6 +8,7 @@ rule34gen.com scraper
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 import random
@@ -129,18 +130,15 @@ def _parse_listing(html: str) -> list[dict]:
             href = link.get("href", "")
             if not href:
                 continue
-            if href.startswith("/"):
-                href = BASE_URL + href
-
-            video_id = None
-            for cls in block.get("class", []):
-                m = re.match(r"video_(\d+)$", cls)
-                if m:
-                    video_id = m.group(1)
-                    break
-            if not video_id:
-                m = re.search(r"/video(?:s)?/(\d+)", href)
-                video_id = m.group(1) if m else re.sub(r"\W", "_", href[-15:])
+            href = urljoin(BASE_URL, href)
+            path = urlsplit(href).path.rstrip("/")
+            if not path:
+                continue
+            numeric_id = re.search(r"/videos?/(\d+)(?:/|$)", path)
+            if numeric_id:
+                video_id = numeric_id.group(1)
+            else:
+                video_id = hashlib.sha256(path.encode("utf-8")).hexdigest()
 
             title = ""
             title_tag = block.select_one("div.thumb_title")
@@ -161,7 +159,7 @@ def _parse_listing(html: str) -> list[dict]:
                     likes = int(nums[1].replace(",", ""))
 
             items.append({
-                "id":       f"r34gen_{video_id}",
+                "id":       f"r34gen_url_{video_id}",
                 "page_url": href,
                 "title":    title,
                 "likes":    likes,
